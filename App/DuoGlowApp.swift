@@ -18,7 +18,7 @@ struct HomeView: View {
                             .background(LinearGradient(colors:[.purple,.cyan],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:17))
                         VStack(alignment:.leading,spacing:3) {
                             Text("Mikey").font(.system(size:34,weight:.bold,design:.rounded))
-                            Text("Version 2.2.5 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Version 2.2.6 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                     let wide=geo.size.width>620
@@ -48,7 +48,7 @@ struct HomeView: View {
             Label("Enable Mikey",systemImage:"keyboard").font(.title2.bold())
             Text("1. Settings → General → Keyboard → Keyboards.")
             Text("2. Add New Keyboard → Mikey.")
-            Text("3. Use the globe key to switch.")
+            Text("3. Tap the globe in Mikey to switch English/Arabic. Hold it for the language menu, or tap iOS to switch away from Mikey.")
             Text("4. For clipboard only, tap Mikey in Settings and enable Allow Full Access.")
             Text("Unfold your Duo and use the toolbar layout button to switch between full width and split. Each display and landscape orientation has independent sizing; both split spacebars and other keys can be adjusted in Settings.").font(.footnote).foregroundStyle(.secondary)
         }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))

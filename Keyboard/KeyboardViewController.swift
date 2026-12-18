@@ -75,6 +75,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         get {if let cached=toneCache{return cached};let loaded=prefs.dictionary(forKey:"emojiTones") as? [String:String] ?? [:];toneCache=loaded;return loaded}
         set {toneCache=newValue;prefs.set(newValue,forKey:"emojiTones")}
     }
+    private enum LanguageChoice: Int, CaseIterable {case english, arabic, system}
+    private var languageOverlay:UIControl?
+    private weak var languageMenu:UIStackView?
+    private var languageRows:[UIButton]=[]
+    private var languageHighlight:LanguageChoice?
+    private var languageTransitionPending=false
+    private var switchingSystemKeyboard=false
+    private var handoffRecovery:DispatchWorkItem?
+    private var needsRebuildOnAppear=false
     private var alternativeView:UIView?
     private var alternativeButtons:[UIButton]=[]
     private var alternativeValues:[String]=[]
@@ -241,6 +250,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         haptic = prefs.bool(forKey: "haptic")
         dark = prefs.integer(forKey: "dark")
         arabic = prefs.bool(forKey: "arabic")
+        primaryLanguage=arabic ? "ar":"en-US"
         persist()
         // The extension fills its actual assigned view; iOS owns any surrounding container.
         viewRespectsSystemMinimumLayoutMargins=false
@@ -271,11 +281,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        keyboardVisible=true; startRGB(); updateAutomaticCase(); scheduleSuggestions(); if haptic {feedback.prepare()}
+        keyboardVisible=true
+        switchingSystemKeyboard=false;handoffRecovery?.cancel();handoffRecovery=nil
+        if needsRebuildOnAppear || languageTransitionPending {needsRebuildOnAppear=false;primaryLanguage=arabic ? "ar":"en-US";rebuild()}
+        startRGB();updateAutomaticCase();scheduleSuggestions();if haptic {feedback.prepare()}
     }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         keyboardVisible=false
+        handoffRecovery?.cancel();handoffRecovery=nil
+        switchingSystemKeyboard=false
+        if languageTransitionPending || layoutRefresh != nil {needsRebuildOnAppear=true}
+        closeLanguageMenu()
+        persistUpdate?.cancel();persistUpdate=nil
         cancelInputWork()
         layoutRefresh?.cancel();layoutRefresh=nil
         previewUpdate?.cancel();previewUpdate=nil
@@ -290,7 +308,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         guard layoutRefresh == nil else{return}
         let work=DispatchWorkItem{[weak self] in
             guard let self=self else{return};self.layoutRefresh=nil
-            if self.isViewLoaded {self.rebuild()}
+            guard self.isViewLoaded,self.keyboardVisible,!self.switchingSystemKeyboard else{self.needsRebuildOnAppear=true;return}
+            self.rebuild()
         }
         layoutRefresh=work;DispatchQueue.main.async(execute:work)
     }
@@ -383,7 +402,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         rebuilding=true
         defer{rebuilding=false}
         cancelInputWork()
-        stopRGB(); closeAlternates(); previewUpdate?.cancel(); previewUpdate=nil
+        stopRGB(); closeAlternates();closeLanguageMenu();previewUpdate?.cancel(); previewUpdate=nil
+        languageTransitionPending=false
         if let grid=emojiGrid {grid.delegate=nil;grid.dataSource=nil;emojiGrid=nil}
         emojiTabs.removeAll()
         surface.subviews.forEach { $0.removeFromSuperview() }
@@ -472,14 +492,14 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         ("emoji",!preview && panel == .emoji ? (arabic ? "أبج":"ABC"):"",1.15)
     }
     private func fullBottom(preview:Bool) -> [KeyEntry] {
-        var keys:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview),("lang",arabic ? "EN":"عربي",1.1),("space",arabic ? "العربية":"English",profile.space)]
+        var keys:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview),("lang","iOS",1.1),("space",arabic ? "العربية":"English",profile.space)]
         if arabic {keys.append(("marks","◌َ",0.85))}
         keys.append(("return","",1.45))
         return keys.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? 1)*entry.2)}
     }
     private func splitBottom(preview:Bool) -> ([KeyEntry],[KeyEntry]) {
         let left:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview),("space",arabic ? "العربية":"English",leftSpace)]
-        var right:[KeyEntry]=[("space",arabic ? "العربية":"English",rightSpace),("lang",arabic ? "EN":"عربي",1.15)]
+        var right:[KeyEntry]=[("space",arabic ? "العربية":"English",rightSpace),("lang","iOS",1.15)]
         if arabic {right.append(("marks","◌َ",0.9))}
         right.append(("return","",1.4))
         func weighted(_ list:[KeyEntry])->[KeyEntry] {list.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? 1)*entry.2)}}
@@ -589,7 +609,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let displayed = (!arabic && (page == .letters || preview) && (shifted || caps) && id.count == 1) ? label.uppercased() : label
             btn.setTitle(displayed, for: .normal)
         }
-        btn.accessibilityLabel = id == "emoji" && !preview && panel == .emoji ? "Back to "+(arabic ? "Arabic":"English") : ["globe":"Next keyboard","emoji":"Emoji keyboard","marks":"Arabic diacritics","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","lang":"Switch language","page":"Numbers or letters"][id] ?? label
+        btn.accessibilityLabel = id == "emoji" && !preview && panel == .emoji ? "Back to "+(arabic ? "Arabic":"English") : ["globe":"Switch Mikey language","emoji":"Emoji keyboard","marks":"Arabic diacritics","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","lang":"Next iOS keyboard","page":"Numbers or letters"][id] ?? label
+        if id == "globe" {
+            btn.accessibilityValue=arabic ? "العربية":"English"
+            btn.accessibilityHint="Tap to change language. Hold to choose a language or another keyboard."
+            if !preview {btn.accessibilityCustomActions=[UIAccessibilityCustomAction(name:"Choose language",target:self,selector:#selector(accessibleLanguageMenu(_:)))]}
+        }
         btn.setTitleColor(ink, for: .normal)
         let size = CGFloat(profile.font) * (preview ? 0.66 : 1)
         btn.titleLabel?.font = .systemFont(ofSize: size * (special || id == "space" ? 0.72 : 1), weight: .regular)
@@ -603,10 +628,13 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         btn.layer.shadowOpacity=0
         btn.isUserInteractionEnabled = !preview
         if !preview {
+            btn.addAction(UIAction { [weak self] _ in self?.press(id) }, for: .touchUpInside)
             if id == "globe" {
-                btn.addTarget(self,action:#selector(handleInputModeList(from:with:)),for:.allTouchEvents)
-            } else {
-                btn.addAction(UIAction { [weak self] _ in self?.press(id) }, for: .touchUpInside)
+                // Keep this gesture entirely inside Mikey. Do not call the host's
+                // input-mode menu on every touch event (reported crash path).
+                let hold=UILongPressGestureRecognizer(target:self,action:#selector(holdLanguage(_:)))
+                hold.minimumPressDuration=0.38;hold.cancelsTouchesInView=true
+                btn.addGestureRecognizer(hold)
             }
             if page == .letters && !arabic && id.count == 1 && id.first?.isLetter == true {letterButtons.append(btn)}
             if page == .letters && id == "shift" {shiftButtons.append(btn)}
@@ -627,6 +655,135 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private var alternates: [String:[String]] {
         ["ا":["أ","إ","آ","ٱ","ٰ"],"ء":["ء","ئ","ؤ","أ","إ"],"ى":["ى","ي","ئ"],"ة":["ة","ه"],"ي":["ى","ئ"],"ه":["ة"],"و":["ؤ"],"ل":["لا","لأ","لإ","لآ"],"د":["ذ"],"ت":["ة"],"ر":["ز"],"س":["ش"],"ص":["ض"],"ط":["ظ"],"ح":["ج","خ"],"ع":["غ"],"a":["á","à","â","ä","æ"],"e":["é","è","ê","ë"],"i":["í","ì","î","ï"],"o":["ó","ò","ô","ö"],"u":["ú","ù","û","ü"],"n":["ñ"],"c":["ç"]]
+    }
+    // Language chooser is a contained Mikey view, so long-pressing does not invoke
+    // a remote iOS popover or tear down the keyboard during a touch sequence.
+    private func closeLanguageMenu() {
+        languageOverlay?.removeFromSuperview();languageOverlay=nil
+        languageMenu=nil;languageRows.removeAll();languageHighlight=nil
+    }
+    private func showLanguageMenu(from anchor:UIView?) {
+        guard keyboardVisible,!rebuilding,!switchingSystemKeyboard,!languageTransitionPending,
+              surface.bounds.width>100,surface.bounds.height>80 else{return}
+        closeLanguageMenu();closeAlternates();cancelInputWork()
+        let overlay=UIControl(frame:surface.bounds)
+        overlay.autoresizingMask=[.flexibleWidth,.flexibleHeight]
+        overlay.backgroundColor=UIColor.black.withAlphaComponent(0.12)
+        overlay.addAction(UIAction{[weak self] _ in self?.closeLanguageMenu();self?.scheduleSuggestions()},for:.touchUpInside)
+        overlay.accessibilityViewIsModal=true
+        surface.addSubview(overlay)
+        let anchorRect=anchor.map{$0.convert($0.bounds,to:surface)} ?? CGRect(x:12,y:surface.bounds.height-40,width:36,height:40)
+        let menuWidth=min(238,surface.bounds.width-16)
+        let rowHeight=min(43,max(28,(surface.bounds.height-26)/3))
+        let menuHeight=rowHeight*3+8
+        let x=max(8,min(anchorRect.minX-8,surface.bounds.width-menuWidth-8))
+        let y=max(4,min(anchorRect.minY-menuHeight-6,surface.bounds.height-menuHeight-4))
+        let menu=UIStackView(frame:CGRect(x:x,y:y,width:menuWidth,height:menuHeight))
+        menu.axis = .vertical;menu.distribution = .fillEqually;menu.spacing=2
+        menu.isLayoutMarginsRelativeArrangement=true
+        menu.layoutMargins=UIEdgeInsets(top:3,left:4,bottom:3,right:4)
+        menu.backgroundColor=hex(palette.bg);menu.layer.cornerRadius=12
+        menu.layer.borderWidth=1;menu.layer.borderColor=hex(palette.accent).withAlphaComponent(0.45).cgColor
+        menu.clipsToBounds=true
+        let names=["English","العربية","Next iOS keyboard"]
+        for choice in LanguageChoice.allCases {
+            let index=choice.rawValue
+            let selected=choice == (arabic ? .arabic:.english)
+            let button=UIButton(type:.system)
+            var config=UIButton.Configuration.plain()
+            config.title=names[index]
+            config.image=UIImage(systemName:selected ? "checkmark.circle.fill" : (choice == .system ? "keyboard":"circle"))
+            config.imagePadding=10;config.baseForegroundColor=ink
+            config.contentInsets=NSDirectionalEdgeInsets(top:0,leading:10,bottom:0,trailing:6)
+            button.configuration=config;button.contentHorizontalAlignment = .leading
+            button.backgroundColor=selected ? hex(palette.accent).withAlphaComponent(0.22):hex(palette.special)
+            button.layer.cornerRadius=7
+            button.accessibilityTraits=selected ? [.button,.selected]:.button
+            button.addAction(UIAction{[weak self] _ in self?.chooseLanguage(choice)},for:.touchUpInside)
+            menu.addArrangedSubview(button);languageRows.append(button)
+        }
+        overlay.addSubview(menu);menu.layoutIfNeeded();languageOverlay=overlay;languageMenu=menu
+    }
+    @objc private func accessibleLanguageMenu(_ action:UIAccessibilityCustomAction)->Bool {
+        showLanguageMenu(from:surface.subviews.compactMap{findGlobe(in:$0)}.first)
+        return languageOverlay != nil
+    }
+    private func findGlobe(in item:UIView)->UIView? {
+        if item.accessibilityIdentifier == "globe",item.isUserInteractionEnabled{return item}
+        for child in item.subviews {if let result=findGlobe(in:child){return result}}
+        return nil
+    }
+    @objc private func holdLanguage(_ gesture:UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            showLanguageMenu(from:gesture.view)
+        case .changed:
+            guard let menu=languageMenu else{return}
+            let point=gesture.location(in:menu)
+            let candidate=languageRows.firstIndex(where:{$0.frame.contains(point)})
+            languageHighlight=candidate.flatMap{LanguageChoice(rawValue:$0)}
+            for (index,row) in languageRows.enumerated() {
+                let choice=LanguageChoice(rawValue:index)
+                let selected=choice == (arabic ? .arabic:.english)
+                row.backgroundColor=choice == languageHighlight ? hex(palette.accent).withAlphaComponent(0.72):(selected ? hex(palette.accent).withAlphaComponent(0.22):hex(palette.special))
+            }
+        case .ended:
+            if let menu=languageMenu {
+                let point=gesture.location(in:menu)
+                if let index=languageRows.firstIndex(where:{$0.frame.contains(point)}),let selected=LanguageChoice(rawValue:index) {chooseLanguage(selected)}
+            }
+            // A release on the globe keeps the menu open for a normal tap.
+        case .cancelled,.failed:
+            closeLanguageMenu();scheduleSuggestions()
+        default:break
+        }
+    }
+    private func chooseLanguage(_ choice:LanguageChoice) {
+        closeLanguageMenu()
+        switch choice {
+        case .english: selectLanguage(arabic:false)
+        case .arabic: selectLanguage(arabic:true)
+        case .system: requestSystemKeyboard()
+        }
+    }
+    private func selectLanguage(arabic target:Bool) {
+        guard keyboardVisible,!switchingSystemKeyboard,!languageTransitionPending else{return}
+        languageTransitionPending=true
+        closeLanguageMenu();closeAlternates();cancelInputWork();stopRGB()
+        arabic=target;shifted=false;caps=false;manuallyShifted=false;lastShift=nil;lastSpaceTime=0
+        page = .letters;panel = .typing;emojiSearching=false;emojiQuery=""
+        checker=nil;lastSuggestionWord=nil
+        persist()
+        // Update the active locale and replace keys after the touch callback finishes.
+        DispatchQueue.main.async{[weak self] in
+            guard let self=self else{return}
+            guard self.keyboardVisible,!self.switchingSystemKeyboard else{self.needsRebuildOnAppear=true;return}
+            self.primaryLanguage=target ? "ar":"en-US"
+            guard self.keyboardVisible else{self.needsRebuildOnAppear=true;return}
+            self.rebuild();self.updateAutomaticCase()
+        }
+    }
+    private func requestSystemKeyboard() {
+        guard keyboardVisible,!switchingSystemKeyboard,!languageTransitionPending else{return}
+        switchingSystemKeyboard=true
+        closeLanguageMenu();closeAlternates();cancelInputWork();stopRGB()
+        layoutRefresh?.cancel();layoutRefresh=nil
+        previewUpdate?.cancel();previewUpdate=nil
+        persistUpdate?.cancel();persistUpdate=nil
+        checker=nil;persist()
+        // Use the public one-shot handoff instead of the remote hold-menu path.
+        DispatchQueue.main.async{[weak self] in
+            guard let self=self,self.keyboardVisible,self.switchingSystemKeyboard else{return}
+            self.advanceToNextInputMode()
+        }
+        let recovery=DispatchWorkItem{[weak self] in
+            guard let self=self,self.keyboardVisible,self.switchingSystemKeyboard else{return}
+            self.switchingSystemKeyboard=false;self.handoffRecovery=nil
+            if self.needsRebuildOnAppear {self.needsRebuildOnAppear=false;self.rebuild()}
+            self.startRGB();self.scheduleSuggestions()
+        }
+        handoffRecovery=recovery
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.8,execute:recovery)
     }
     private func closeAlternates() {
         alternativeView?.removeFromSuperview();alternativeView=nil
@@ -692,7 +849,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
     }
     private func press(_ id: String) {
-        guard keyboardVisible,!rebuilding,!insertingText else{return}
+        guard keyboardVisible,!rebuilding,!insertingText,!switchingSystemKeyboard,!languageTransitionPending else{return}
         insertingText=true
         defer{insertingText=false}
         caseRefresh?.cancel();caseRefresh=nil
@@ -709,8 +866,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             manuallyShifted=false;updateAutomaticCase()
         case "return": textDocumentProxy.insertText("\n");manuallyShifted=false;updateAutomaticCase()
         case "period": textDocumentProxy.insertText(arabic ? "،" : ".")
-        case "globe": advanceToNextInputMode()
-        case "lang": arabic.toggle(); shifted = false; caps = false; page = .letters; panel = .typing; persist(); rebuild()
+        case "globe": selectLanguage(arabic:!arabic);return
+        case "lang": requestSystemKeyboard();return
         case "settings": settingsOpen = true; selectedKey = arabic ? "ا" : "a"; settingsTab=0; rebuild()
         case "clipboard": panel = .clipboard; clipMessage=""; rebuild()
         case "emoji":
@@ -738,7 +895,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func stopRGB() { timer?.invalidate(); timer = nil }
     private func startRGB() {
         stopRGB()
-        guard keyboardVisible,rgb > 0, !rgbKeys.isEmpty else { return }
+        guard keyboardVisible,!switchingSystemKeyboard,!languageTransitionPending,rgb > 0, !rgbKeys.isEmpty else { return }
         paintRGB()
         guard rgb == 2, !UIAccessibility.isReduceMotionEnabled, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 6.0, repeats: true) { [weak self] _ in
@@ -762,10 +919,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
-        guard keyboardVisible,!insertingText,!rebuilding,panel == .typing,!settingsOpen else{return}
+        guard keyboardVisible,!insertingText,!rebuilding,!switchingSystemKeyboard,!languageTransitionPending,panel == .typing,!settingsOpen else{return}
         caseRefresh?.cancel()
         let work=DispatchWorkItem{[weak self] in
-            guard let self=self,self.keyboardVisible,!self.insertingText,!self.rebuilding else{return}
+            guard let self=self,self.keyboardVisible,!self.insertingText,!self.rebuilding,!self.switchingSystemKeyboard,!self.languageTransitionPending else{return}
             self.caseRefresh=nil;self.updateAutomaticCase()
         }
         caseRefresh=work;DispatchQueue.main.asyncAfter(deadline:.now()+0.08,execute:work)
@@ -773,11 +930,11 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func scheduleSuggestions() {
         suggestionTimer?.invalidate()
-        guard keyboardVisible,suggestionsEnabled, !settingsOpen, panel == .typing else {return}
+        guard keyboardVisible,suggestionsEnabled,!switchingSystemKeyboard,!languageTransitionPending,languageOverlay==nil,!settingsOpen,panel == .typing else{return}
         suggestionTimer=Timer.scheduledTimer(withTimeInterval:0.45,repeats:false){ [weak self] _ in self?.refreshSuggestions() }
     }
     private func refreshSuggestions() {
-        guard keyboardVisible,!rebuilding,panel == .typing,!settingsOpen else{return}
+        guard keyboardVisible,!rebuilding,!switchingSystemKeyboard,!languageTransitionPending,languageOverlay==nil,panel == .typing,!settingsOpen else{return}
         let prior=textDocumentProxy.documentContextBeforeInput ?? "";let word=activeWord(prior); guard word != lastSuggestionWord else{return};lastSuggestionWord=word
         var words=arabic ? ["أنا","إن شاء الله","شكراً"] : ["I","the","you"]
         let supported=UITextChecker.availableLanguages
@@ -1091,7 +1248,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let adjustable=letterRows.flatMap{$0}+["page","globe","emoji","lang","marks","return","shift","delete"]
             key.menu=UIMenu(children:adjustable.map{ k in UIAction(title:k){[weak self] _ in self?.selectedKey=k;self?.rebuild()} });key.showsMenuAsPrimaryAction=true;content.addArrangedSubview(key)
             slider("Width of "+selectedKey,0.6...2,profile.keyWidths[selectedKey] ?? 1){[weak self] v in guard let self=self else{return};self.profile.keyWidths[self.selectedKey]=v}
-            segment("Preview language",["English","العربية"],arabic ? 1:0){[weak self] v in self?.arabic=v==1;self?.selectedKey=v==1 ? "ا":"a";self?.persist();self?.rebuild()}
+            segment("Preview language",["English","العربية"],arabic ? 1:0){[weak self] v in self?.arabic=v==1;self?.primaryLanguage=v==1 ? "ar":"en-US";self?.selectedKey=v==1 ? "ا":"a";self?.persist();self?.rebuild()}
         case 2:
             if !isWide {
                 content.addArrangedSubview(label("Unfold Mikey to adjust the two thumb banks on the wide display."))
@@ -1135,7 +1292,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             segment("Haptics",["Off","On"],haptic ? 1:0){[weak self] in self?.haptic=$0==1;self?.persist()}
             segment("Arabic numbers",["123","١٢٣"],arabicDigits ? 1:0){[weak self] in self?.arabicDigits=$0==1}
             segment("Word suggestions",["Off","On"],suggestionsEnabled ? 1:0){[weak self] in self?.suggestionsEnabled=$0==1;self?.persist()}
-            content.addArrangedSubview(label("Drag on the spacebar to move the cursor. Hold delete to erase repeatedly. Hold supported letters for accented forms."))
+            content.addArrangedSubview(label("Tap the globe for English or Arabic. Hold the globe for the language chooser. Tap iOS to switch to the next enabled system keyboard. Drag the spacebar to move the cursor; hold delete to erase repeatedly."))
         }
     }
 }
