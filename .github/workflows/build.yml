@@ -1,0 +1,41 @@
+name: Build unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install project generator
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build iPhone app and keyboard extension
+        run: |
+          set -euo pipefail
+          xcodebuild -project DuoGlow.xcodeproj -scheme DuoGlow -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package and verify embedded keyboard
+        run: |
+          set -euo pipefail
+          app="build/Build/Products/Release-iphoneos/DuoGlow.app"
+          test -f "$app/DuoGlow"
+          extension="$app/PlugIns/DuoGlowKeyboard.appex"
+          test -f "$extension/DuoGlowKeyboard"
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$extension/Info.plist" | grep -x 'com.apple.keyboard-service'
+          /usr/bin/lipo -archs "$app/DuoGlow" | grep arm64
+          /usr/bin/lipo -archs "$extension/DuoGlowKeyboard" | grep arm64
+          mkdir -p out/Payload
+          ditto "$app" out/Payload/DuoGlow.app
+          (cd out && /usr/bin/zip -qry DuoGlow-unsigned.ipa Payload)
+          unzip -t out/DuoGlow-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DuoGlow-unsigned-IPA
+          path: out/DuoGlow-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
