@@ -673,7 +673,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func saveClips() { if let d=try? JSONEncoder().encode(clips){prefs.set(d,forKey:"savedClipsV2")} }
     private func importClipboard(paste:Bool) {
-        guard hasFullAccess else { clipMessage="Enable Allow Full Access for MeKey in iOS keyboard settings to read the clipboard."; rebuild(); return }
+        guard hasFullAccess else { clipMessage="Enable Allow Full Access for Mikey in iOS keyboard settings to read the clipboard."; rebuild(); return }
         guard let text=UIPasteboard.general.string,!text.isEmpty else{clipMessage="No copied text found."; rebuild(); return}
         if paste { textDocumentProxy.insertText(text); panel = .typing; rebuild(); return }
         guard text.count <= 12000 else {clipMessage="Copied text is too long to save. Use Paste latest instead."; rebuild(); return}
@@ -853,7 +853,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func importWallpaper() {
         guard hasFullAccess,let image=UIPasteboard.general.image else {
-            let alert=UIAlertController(title:"Photo unavailable",message:hasFullAccess ? "Copy a photo in Photos first, then try again.":"Enable Allow Full Access for MeKey to import a copied photo.",preferredStyle:.alert)
+            let alert=UIAlertController(title:"Photo unavailable",message:hasFullAccess ? "Copy a photo in Photos first, then try again.":"Enable Allow Full Access for Mikey to import a copied photo.",preferredStyle:.alert)
             alert.addAction(UIAlertAction(title:"OK",style:.cancel));present(alert,animated:true);return
         }
         let scale=min(1,1400/max(image.size.width,image.size.height))
@@ -918,7 +918,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             segment("Preview language",["English","العربية"],arabic ? 1:0){[weak self] v in self?.arabic=v==1;self?.selectedKey=v==1 ? "ا":"a";self?.persist();self?.rebuild()}
         case 2:
             if !isWide {
-                content.addArrangedSubview(label("Unfold MeKey to adjust the two thumb banks on the wide display."))
+                content.addArrangedSubview(label("Unfold Mikey to adjust the two thumb banks on the wide display."))
             } else {
                 segment("Wide layout",["Full width","Split"],profile.mode == 1 ? 0:1){[weak self] in self?.profile.mode=$0 == 0 ? 1:2}
                 content.addArrangedSubview(label("Each side is independent. 100% fills its half; smaller values leave more space between your thumbs."))

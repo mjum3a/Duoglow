@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct MeKeyApp: App {
+struct MikeyApp: App {
     var body: some Scene { WindowGroup { HomeView() } }
 }
 struct HomeView: View {
@@ -17,8 +17,8 @@ struct HomeView: View {
                             .foregroundStyle(.white).frame(width:58,height:58)
                             .background(LinearGradient(colors:[.purple,.cyan],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:17))
                         VStack(alignment:.leading,spacing:3) {
-                            Text("MeKey").font(.system(size:34,weight:.bold,design:.rounded))
-                            Text("Version 2.2.1 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Mikey").font(.system(size:34,weight:.bold,design:.rounded))
+                            Text("Version 2.2.2 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                     let wide=geo.size.width>620
@@ -27,7 +27,7 @@ struct HomeView: View {
                     } else { practiceCard; setupCard }
                     VStack(alignment:.leading,spacing:8){
                         Text("Clipboard privacy").font(.headline)
-                        Text("Full Access is optional and only needed to read copied text. MeKey has no network code. Saved clips remain on your device; use the clipboard panel to delete them.")
+                        Text("Full Access is optional and only needed to read copied text. Mikey has no network code. Saved clips remain on your device; use the clipboard panel to delete them.")
                         Text("iOS may reserve screen edges or replace custom keyboards in protected fields.").foregroundStyle(.secondary)
                     }.font(.subheadline)
                 }.padding(24).frame(maxWidth:1100,alignment:.leading).frame(maxWidth:.infinity)
@@ -38,18 +38,18 @@ struct HomeView: View {
     private var practiceCard: some View {
         VStack(alignment:.leading,spacing:12){
             Label("Live preview & setup",systemImage:"slider.horizontal.3").font(.title2.bold())
-            Text("Tap below, switch to MeKey, then tap Settings (the gear). The keyboard preview updates with your adjustments. Open Emoji for search and tones, or Themes for Kaneki artwork and your own copied photo.").foregroundStyle(.secondary)
+            Text("Tap below, switch to Mikey, then tap Settings (the gear). The keyboard preview updates with your adjustments. Open Emoji for search and tones, or Themes for Kaneki artwork and your own copied photo.").foregroundStyle(.secondary)
             TextEditor(text:$practice).frame(minHeight:100).padding(5).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).stroke(.secondary.opacity(0.25)))
             Button("Clear practice text"){practice=""}.font(.subheadline)
         }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
     }
     private var setupCard: some View {
         VStack(alignment:.leading,spacing:12){
-            Label("Enable MeKey",systemImage:"keyboard").font(.title2.bold())
+            Label("Enable Mikey",systemImage:"keyboard").font(.title2.bold())
             Text("1. Settings → General → Keyboard → Keyboards.")
-            Text("2. Add New Keyboard → MeKey.")
+            Text("2. Add New Keyboard → Mikey.")
             Text("3. Use the globe key to switch.")
-            Text("4. For clipboard only, tap MeKey in Settings and enable Allow Full Access.")
+            Text("4. For clipboard only, tap Mikey in Settings and enable Allow Full Access.")
             Text("Full width is the default. Unfold your Duo, open the keyboard settings and choose Split, then enable Split layout to resize both thumb banks and spacebars independently.").font(.footnote).foregroundStyle(.secondary)
         }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
     }
