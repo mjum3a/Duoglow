@@ -1,4 +1,6 @@
-# DuoGlow — original personal iOS keyboard
+# DuoGlow v2 — original personal iOS keyboard
+
+Version 2: builds with iOS 27.3 SDK for native Duo resizing. Adds live proportional previews in keyboard settings, full-width default, optional split, 10 themes, clipboard panel (manual access only), word suggestions using system spell-check dictionaries, emoji picker and spacebar cursor drag. Physical-device behavior remains to be verified.
 
 ## What it includes
 - English QWERTY and Arabic letter layouts; tap EN/عربي to switch.
@@ -7,11 +9,11 @@
 - RGB: off, static outlined rainbow, or animated outlines. Animation uses a 10 Hz timer, stops when the keyboard disappears, and does not run in Low Power Mode or Reduce Motion.
 - Optional haptics, light/dark/system theme, numbers, symbols, shift, caps lock and repeat delete.
 - Offline; no network, ads, permissions for Full Access, certificate collection or App Groups. Settings are stored in the extension itself, not shared with the small companion setup app.
-- No predictive text, dictionary autocorrect, swipe typing, emoji panel or dictation in this first version. The globe key switches to other enabled keyboards as needed.
+- No automatic correction, gesture swipe typing or dictation in this version. The globe key switches to other enabled keyboards as needed.
 
 ## Build from Windows (no Mac needed)
 
-GitHub Actions compiles the source on a hosted macOS runner. This project has **not yet been compiled or installed on a physical iPhone**. A successful workflow run is required before you have a usable IPA.
+GitHub Actions compiles the source on a hosted macOS runner with Xcode 27.3. This project has **not yet been compiled or installed on a physical iPhone**. A successful workflow run is required before you have a usable IPA.
 
 1. Extract this ZIP fully, including hidden .github and .gitignore files.
 2. Sign in to a GitHub account. Install Git and the GitHub CLI on Windows from https://git-scm.com/download/win and https://cli.github.com if not installed.
@@ -29,7 +31,7 @@ Create an empty private GitHub repository, commit and push every project file (i
 ### Install
 Transfer the IPA to your iPhone. In Feather select the IPA, sign with your existing certificate and provisioning profile, and install. The keyboard is an embedded app extension: your signer and provisioning setup must retain and sign the PlugIns/DuoGlowKeyboard.appex bundle with a matching, unique child bundle identifier. If Feather strips the extension or the profile cannot provision it, iOS may install only the companion or reject the package. No certificate or password is needed for GitHub Actions.
 
-Open DuoGlow once, go to Settings > General > Keyboard > Keyboards > Add New Keyboard > DuoGlow. Keep Full Access off (not requested). Hold the system globe key and select DuoGlow. Tap the gear inside the keyboard, configure the screen you're currently using, scroll for individual key options and tap Done. Switch language using EN/عربي. Use the static rainbow instead of animated if heat or battery consumption is noticeable.
+Open DuoGlow once, go to Settings > General > Keyboard > Keyboards > Add New Keyboard > DuoGlow. Only enable Full Access if you want clipboard reading. Hold the system globe key and select DuoGlow. Tap the gear inside the keyboard, configure the screen you're currently using, scroll for individual key options and tap Done. Switch language using EN/عربي. Use the static rainbow instead of animated if heat or battery consumption is noticeable.
 
 ## Developer notes
 XcodeGen generates the app + keyboard-extension targets from project.yml. The workflow builds for iphoneos (arm64), not a simulator, embeds the extension, checks its extension identifier and both Mach-O architectures, then creates a ZIP-format IPA with the standard Payload folder. The output is intentionally unsigned. Signing and actual fold/unfold behavior need testing on the user's device.

@@ -2,41 +2,55 @@ import SwiftUI
 
 @main
 struct DuoGlowApp: App {
-    var body: some Scene {
-        WindowGroup { HomeView() }
-    }
+    var body: some Scene { WindowGroup { HomeView() } }
 }
-
 struct HomeView: View {
+    @State private var practice = ""
+    @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("DuoGlow").font(.system(size: 46, weight: .heavy, design: .rounded))
-                    Text("Your keyboard. Your rules.").font(.title3).foregroundStyle(.secondary)
-                    HStack(spacing: 5) {
-                        ForEach(Array("GLOW").indices, id: \.self) { index in
-                            Text(String(Array("GLOW")[index]))
-                                .font(.system(size: 25, weight: .semibold, design: .rounded))
-                                .frame(maxWidth: .infinity).frame(height: 54)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(Color(hue: Double(index) / 4, saturation: 0.75, brightness: 0.85).opacity(0.24)))
+        GeometryReader { geo in
+            ScrollView {
+                VStack(alignment:.leading,spacing:24) {
+                    HStack(alignment:.center,spacing:12) {
+                        Image(systemName:"keyboard.fill")
+                            .font(.system(size:28,weight:.semibold))
+                            .foregroundStyle(.white).frame(width:58,height:58)
+                            .background(LinearGradient(colors:[.purple,.cyan],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:17))
+                        VStack(alignment:.leading,spacing:3) {
+                            Text("DuoGlow").font(.system(size:34,weight:.bold,design:.rounded))
+                            Text("Version 2 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Set up your keyboard").font(.title2.bold())
-                    Label("Open Settings → General → Keyboard → Keyboards.", systemImage: "1.circle")
-                    Label("Tap Add New Keyboard, then DuoGlow.", systemImage: "2.circle")
-                    Label("In any text field, hold the globe and choose DuoGlow.", systemImage: "3.circle")
-                    Label("Tap the gear on DuoGlow to adjust size, keys and lighting.", systemImage: "4.circle")
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Built for both screens").font(.headline)
-                    Text("English + العربية • customizable spacebar and key widths • automatic wide-screen split • animated or static RGB.")
-                    Text("No Full Access needed. All settings are stored inside the keyboard extension.").font(.footnote).foregroundStyle(.secondary)
-                    Text("Some secure fields and apps use the system keyboard instead.").font(.footnote).foregroundStyle(.secondary)
-                }
-            }.padding(24)
-        }
+                    let wide=geo.size.width>620
+                    if wide {
+                        HStack(alignment:.top,spacing:20) { practiceCard.frame(maxWidth:.infinity); setupCard.frame(maxWidth:.infinity) }
+                    } else { practiceCard; setupCard }
+                    VStack(alignment:.leading,spacing:8){
+                        Text("Clipboard privacy").font(.headline)
+                        Text("Full Access is optional and only needed to read copied text. DuoGlow has no network code. Saved clips remain on your device; use the clipboard panel to delete them.")
+                        Text("iOS may reserve screen edges or replace custom keyboards in protected fields.").foregroundStyle(.secondary)
+                    }.font(.subheadline)
+                }.padding(24).frame(maxWidth:1100,alignment:.leading).frame(maxWidth:.infinity)
+            }
+        }.background(Color(uiColor:.systemGroupedBackground))
+        .scrollDismissesKeyboard(.never)
+    }
+    private var practiceCard: some View {
+        VStack(alignment:.leading,spacing:12){
+            Label("Live preview & setup",systemImage:"slider.horizontal.3").font(.title2.bold())
+            Text("Tap below, switch to DuoGlow, then tap the sliders icon. The keyboard preview updates with your adjustments.").foregroundStyle(.secondary)
+            TextEditor(text:$practice).frame(minHeight:100).padding(5).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).stroke(.secondary.opacity(0.25)))
+            Button("Clear practice text"){practice=""}.font(.subheadline)
+        }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
+    }
+    private var setupCard: some View {
+        VStack(alignment:.leading,spacing:12){
+            Label("Enable DuoGlow",systemImage:"keyboard").font(.title2.bold())
+            Text("1. Settings → General → Keyboard → Keyboards.")
+            Text("2. Add New Keyboard → DuoGlow.")
+            Text("3. Use the globe key to switch.")
+            Text("4. For clipboard only, tap DuoGlow in Settings and enable Allow Full Access.")
+            Text("Full width is the default. Customize each display separately through the keyboard's toolbar.").font(.footnote).foregroundStyle(.secondary)
+        }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
     }
 }
