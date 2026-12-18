@@ -491,19 +491,39 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func emojiEntry(preview:Bool) -> KeyEntry {
         ("emoji",!preview && panel == .emoji ? (arabic ? "أبج":"ABC"):"",1.15)
     }
+    private func bottomSideKeys(preview:Bool) -> ([KeyEntry],[KeyEntry]) {
+        let left:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview)]
+        let punctuation:KeyEntry=arabic ? ("marks","◌َ",0.9):("period",".",0.9)
+        let right:[KeyEntry]=[punctuation,("lang","iOS",1.1),("return","",1.45)]
+        func weighted(_ list:[KeyEntry])->[KeyEntry] {
+            list.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? 1)*entry.2)}
+        }
+        return (weighted(left),weighted(right))
+    }
     private func fullBottom(preview:Bool) -> [KeyEntry] {
-        var keys:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview),("lang","iOS",1.1),("space",arabic ? "العربية":"English",profile.space)]
-        if arabic {keys.append(("marks","◌َ",0.85))}
-        keys.append(("return","",1.45))
-        return keys.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? 1)*entry.2)}
+        let (left,right)=bottomSideKeys(preview:preview)
+        // Both groups have three keys and the same total width. Keeping their
+        // individual proportions means the spacebar stays centered even when
+        // the user changes the size of any key or the overall keyboard.
+        let leftTotal=left.reduce(0.0){$0+$1.2}
+        let rightTotal=right.reduce(0.0){$0+$1.2}
+        let sideTotal=(leftTotal+rightTotal)/2
+        func balance(_ list:[KeyEntry],_ total:Double)->[KeyEntry] {
+            // Keep a per-key floor before distributing the remaining width;
+            // makeRow also applies this floor, so the final totals stay equal.
+            let safeFloor=0.4
+            let remaining=max(0,sideTotal-safeFloor*Double(list.count))
+            return list.map{($0.0,$0.1,safeFloor+remaining*$0.2/total)}
+        }
+        let space:KeyEntry=("space",arabic ? "العربية":"English",profile.space)
+        return balance(left,leftTotal)+[space]+balance(right,rightTotal)
     }
     private func splitBottom(preview:Bool) -> ([KeyEntry],[KeyEntry]) {
-        let left:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview),("space",arabic ? "العربية":"English",leftSpace)]
-        var right:[KeyEntry]=[("space",arabic ? "العربية":"English",rightSpace),("lang","iOS",1.15)]
-        if arabic {right.append(("marks","◌َ",0.9))}
-        right.append(("return","",1.4))
-        func weighted(_ list:[KeyEntry])->[KeyEntry] {list.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? 1)*entry.2)}}
-        return (weighted(left),weighted(right))
+        let (left,right)=bottomSideKeys(preview:preview)
+        // Keep both spacebars against the fold, with the other controls
+        // reachable at the outer edges and independent size adjustment intact.
+        let label=arabic ? "العربية":"English"
+        return (left+[("space",label,leftSpace)],[("space",label,rightSpace)]+right)
     }
     private func pinBanks(_ left:UIView,_ right:UIView,in holder:UIView) {
         for bank in [left,right] {
@@ -588,7 +608,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func makeKey(id: String, label: String, preview: Bool = false) -> UIButton {
         let btn = DuoKey(type: .custom); btn.accessibilityIdentifier = id; btn.touchSlop=CGFloat(profile.gap)/2
         let symbols = ["globe":"globe","emoji":"face.smiling","delete":"delete.left","return":"return","shift": (shifted || caps ? "shift.fill" : "shift")]
-        let special = ["page","globe","emoji","lang","return","shift","delete","marks"].contains(id)
+        let special = ["page","globe","emoji","lang","return","shift","delete","marks","period"].contains(id)
         let iconAllowed = (id != "shift" || page == .letters || preview) && !(id == "emoji" && !preview && panel == .emoji)
         let returnLabel: String? = {
             guard id == "return",!preview else{return nil}
@@ -609,7 +629,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let displayed = (!arabic && (page == .letters || preview) && (shifted || caps) && id.count == 1) ? label.uppercased() : label
             btn.setTitle(displayed, for: .normal)
         }
-        btn.accessibilityLabel = id == "emoji" && !preview && panel == .emoji ? "Back to "+(arabic ? "Arabic":"English") : ["globe":"Switch Mikey language","emoji":"Emoji keyboard","marks":"Arabic diacritics","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","lang":"Next iOS keyboard","page":"Numbers or letters"][id] ?? label
+        btn.accessibilityLabel = id == "emoji" && !preview && panel == .emoji ? "Back to "+(arabic ? "Arabic":"English") : ["globe":"Switch Mikey language","emoji":"Emoji keyboard","marks":"Arabic diacritics","period":"Period","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","lang":"Next iOS keyboard","page":"Numbers or letters"][id] ?? label
         if id == "globe" {
             btn.accessibilityValue=arabic ? "العربية":"English"
             btn.accessibilityHint="Tap to change language. Hold to choose a language or another keyboard."
@@ -1245,7 +1265,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             slider("Letter size (pt)",14...34,profile.font){[weak self] in self?.profile.font=$0}
             slider("Spacebar width (relative)",2...9,profile.space){[weak self] in self?.profile.space=$0}
             let key=actionButton("Choose key: "+selectedKey){}
-            let adjustable=letterRows.flatMap{$0}+["page","globe","emoji","lang","marks","return","shift","delete"]
+            let adjustable=letterRows.flatMap{$0}+["page","globe","emoji","lang","marks","period","return","shift","delete"]
             key.menu=UIMenu(children:adjustable.map{ k in UIAction(title:k){[weak self] _ in self?.selectedKey=k;self?.rebuild()} });key.showsMenuAsPrimaryAction=true;content.addArrangedSubview(key)
             slider("Width of "+selectedKey,0.6...2,profile.keyWidths[selectedKey] ?? 1){[weak self] v in guard let self=self else{return};self.profile.keyWidths[self.selectedKey]=v}
             segment("Preview language",["English","العربية"],arabic ? 1:0){[weak self] v in self?.arabic=v==1;self?.primaryLanguage=v==1 ? "ar":"en-US";self?.selectedKey=v==1 ? "ا":"a";self?.persist();self?.rebuild()}
