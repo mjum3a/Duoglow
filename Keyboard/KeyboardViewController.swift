@@ -39,11 +39,11 @@ private final class DuoEmojiCell: UICollectionViewCell {
 }
 final class KeyboardViewController: UIInputViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     private struct Profile: Codable {
-        var height: Double = 285
+        var height: Double = 265
         var horizontalInset: Double = 0
-        var gap: Double = 4
+        var gap: Double = 3
         var font: Double = 22
-        var space: Double = 5.0
+        var space: Double = 6.0
         var mode: Int = 1 // automatic, full, split
         var keyWidths: [String: Double] = [:]
     }
@@ -130,19 +130,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     
     private var settingsTab = 0
     private var widthPercent: Double {
-        get { bounded(prefs.object(forKey: isWide ? "wideWidth" : "coverWidth") as? Double ?? 100,60,100,100) }
-        set { prefs.set(newValue, forKey: isWide ? "wideWidth" : "coverWidth") }
+        get { bounded(prefs.object(forKey: landscape ? "landscapeWidth" : (isWide ? "wideWidth" : "coverWidth")) as? Double ?? 100,60,100,100) }
+        set { prefs.set(newValue, forKey: landscape ? "landscapeWidth" : (isWide ? "wideWidth" : "coverWidth")) }
     }
     private func splitValue(_ name: String, fallback: Double) -> Double {
-        prefs.object(forKey: (isWide ? "wide." : "cover.") + name) as? Double ?? fallback
+        prefs.object(forKey: (landscape ? "landscape." : (isWide ? "wide." : "cover.")) + name) as? Double ?? fallback
     }
     private func setSplitValue(_ name: String, _ value: Double) {
-        prefs.set(value, forKey: (isWide ? "wide." : "cover.") + name)
+        prefs.set(value, forKey: (landscape ? "landscape." : (isWide ? "wide." : "cover.")) + name)
     }
-    private var leftWidth: Double { get { bounded(splitValue("leftWidth", fallback:75),48,100,75) } set { setSplitValue("leftWidth",newValue) } }
-    private var rightWidth: Double { get { bounded(splitValue("rightWidth", fallback:75),48,100,75) } set { setSplitValue("rightWidth",newValue) } }
-    private var leftSpace: Double { get { bounded(splitValue("leftSpace", fallback:3.4),1,6,3.4) } set { setSplitValue("leftSpace",newValue) } }
-    private var rightSpace: Double { get { bounded(splitValue("rightSpace", fallback:3.4),1,6,3.4) } set { setSplitValue("rightSpace",newValue) } }
+    private var leftWidth: Double { get { bounded(splitValue("leftWidth", fallback:94),48,100,94) } set { setSplitValue("leftWidth",newValue) } }
+    private var rightWidth: Double { get { bounded(splitValue("rightWidth", fallback:94),48,100,94) } set { setSplitValue("rightWidth",newValue) } }
+    private var leftSpace: Double { get { bounded(splitValue("leftSpace", fallback:5.0),1,9,5.0) } set { setSplitValue("leftSpace",newValue) } }
+    private var rightSpace: Double { get { bounded(splitValue("rightSpace", fallback:5.0),1,9,5.0) } set { setSplitValue("rightSpace",newValue) } }
     private let themeNames = ["Automatic", "Frost", "Graphite", "Kaneki • Rooftop", "Night Circuit", "Aurora", "Ocean", "Sakura", "Ember", "Gold","My photo"]
     private struct Palette {
         let bg: UInt32; let keys: UInt32; let special: UInt32; let text: UInt32; let accent: UInt32
@@ -167,7 +167,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private var prefs = UserDefaults.standard
     private var compact = Profile()
-    private var wide = Profile(height: 300)
+    private var wide = Profile(height: 285, mode: 0)
+    private var landscape = false
+    private var landscapeProfile = Profile(height: 225, mode: 0)
     private var isWide = false
     private var rgb = 0
     private var speed: Double = 0.35
@@ -195,8 +197,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var phase: CGFloat = 0
     private var selectedKey = "a"
     private var profile: Profile {
-        get { isWide ? wide : compact }
-        set { if isWide { wide = newValue } else { compact = newValue }; queuePersist() }
+        get { landscape ? landscapeProfile : (isWide ? wide : compact) }
+        set { if landscape { landscapeProfile = newValue } else if isWide { wide = newValue } else { compact = newValue }; queuePersist() }
     }
     private func bounded(_ value:Double,_ low:Double,_ high:Double,_ fallback:Double)->Double {
         value.isFinite ? min(high,max(low,value)):fallback
@@ -216,9 +218,20 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         super.viewDidLoad()
         if let data = prefs.data(forKey: "compact"), let value = try? JSONDecoder().decode(Profile.self, from: data) { compact = validated(value) }
         if let data = prefs.data(forKey: "wide"), let value = try? JSONDecoder().decode(Profile.self, from: data) { wide = validated(value) }
-        if !prefs.bool(forKey: "v2FullWidthMigration") {
-            compact.mode = 1; wide.mode = 1; compact.horizontalInset = 0; wide.horizontalInset = 0
-            prefs.set(true, forKey: "v2FullWidthMigration")
+        if let data = prefs.data(forKey: "landscape"), let value = try? JSONDecoder().decode(Profile.self, from: data) { landscapeProfile = validated(value) }
+        // Repair reduced geometry once, retaining themes, language, clips and letter-size overrides.
+        if !prefs.bool(forKey: "v225GeometryMigration") {
+            compact.horizontalInset=0;wide.horizontalInset=0;landscapeProfile.horizontalInset=0
+            compact.height=min(compact.height,265);wide.height=min(wide.height,285)
+            compact.gap=min(compact.gap,4);wide.gap=min(wide.gap,4)
+            compact.space=max(compact.space,6);wide.space=max(wide.space,6)
+            for prefix in ["wide.","landscape.","cover."] {
+                prefs.set(94.0,forKey:prefix+"leftWidth");prefs.set(94.0,forKey:prefix+"rightWidth")
+                prefs.set(5.0,forKey:prefix+"leftSpace");prefs.set(5.0,forKey:prefix+"rightSpace")
+            }
+            for key in ["wideWidth","coverWidth","landscapeWidth"] {prefs.set(100.0,forKey:key)}
+            prefs.set(true,forKey:"v225GeometryMigration")
+            prefs.set(true,forKey:"v2FullWidthMigration")
         }
         theme = min(10,max(0,prefs.integer(forKey: "themeV2")))
         suggestionsEnabled = prefs.object(forKey: "suggestionsEnabled") as? Bool ?? true
@@ -229,11 +242,18 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         dark = prefs.integer(forKey: "dark")
         arabic = prefs.bool(forKey: "arabic")
         persist()
+        // The extension fills its actual assigned view; iOS owns any surrounding container.
+        viewRespectsSystemMinimumLayoutMargins=false
+        view.insetsLayoutMarginsFromSafeArea=false
+        view.directionalLayoutMargins = .zero
+        view.backgroundColor=hex(palette.bg)
+        if let input=inputView {input.allowsSelfSizing=true}
         surface.translatesAutoresizingMaskIntoConstraints=false
         surface.clipsToBounds=true
         view.addSubview(surface)
         NSLayoutConstraint.activate([surface.topAnchor.constraint(equalTo:view.topAnchor),surface.bottomAnchor.constraint(equalTo:view.bottomAnchor),surface.leftAnchor.constraint(equalTo:view.leftAnchor),surface.rightAnchor.constraint(equalTo:view.rightAnchor)])
         isWide = view.bounds.width >= 560
+        landscape = view.window?.windowScene?.interfaceOrientation.isLandscape == true || view.bounds.width >= 800
         heightConstraint = view.heightAnchor.constraint(equalToConstant: CGFloat(profile.height))
         heightConstraint?.priority = UILayoutPriority(999)
         heightConstraint?.isActive = true
@@ -242,11 +262,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = view.bounds.width
-        guard width > 0, abs(width - lastWidth) > 12 else { return }
-        lastWidth = width
+        guard width > 0 else{return}
+        let nextLandscape = view.window?.windowScene?.interfaceOrientation.isLandscape == true || width >= 800
         let next = width >= 560
-        if next != isWide {isWide=next;queueLayoutRefresh()}
-        else if settingsOpen {queuePreview()}
+        let changed = next != isWide || nextLandscape != landscape
+        if changed {isWide=next;landscape=nextLandscape;lastWidth=width;updateHeight();queueLayoutRefresh()}
+        else if abs(width-lastWidth)>8 {lastWidth=width;if settingsOpen {queuePreview()}}
     }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -289,6 +310,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func persist() {
         if let d = try? JSONEncoder().encode(compact) { prefs.set(d, forKey: "compact") }
         if let d = try? JSONEncoder().encode(wide) { prefs.set(d, forKey: "wide") }
+        if let d = try? JSONEncoder().encode(landscapeProfile) { prefs.set(d, forKey: "landscape") }
         prefs.set(rgb, forKey: "rgb"); prefs.set(speed, forKey: "speed")
         prefs.set(haptic, forKey: "haptic"); prefs.set(dark, forKey: "dark"); prefs.set(arabic, forKey: "arabic")
         prefs.set(theme, forKey: "themeV2"); prefs.set(suggestionsEnabled, forKey: "suggestionsEnabled")
@@ -307,7 +329,24 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         previewUpdate=work
         DispatchQueue.main.asyncAfter(deadline:.now()+0.045,execute:work)
     }
-    private func updateHeight() { heightConstraint?.constant = settingsOpen ? 440 : CGFloat(profile.height) }
+    private func updateHeight() {
+        let desired:CGFloat = settingsOpen ? (landscape ? 320 : 440) : CGFloat(profile.height)
+        guard let heightConstraint=heightConstraint,abs(heightConstraint.constant-desired)>0.5 else{return}
+        heightConstraint.constant=desired
+        view.setNeedsLayout()
+        inputView?.invalidateIntrinsicContentSize()
+    }
+    private var splitActive:Bool {isWide && (profile.mode == 0 || profile.mode == 2)}
+    private var toolbarHeight:CGFloat {landscape ? 30 : 34}
+    private func pinRoot(_ root:UIStackView,to holder:UIView) {
+        // Use physical edges rather than safe-area or readable-content layout guides.
+        NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo:holder.topAnchor,constant:2),
+            root.bottomAnchor.constraint(equalTo:holder.bottomAnchor,constant:-2),
+            root.centerXAnchor.constraint(equalTo:holder.centerXAnchor),
+            root.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(widthPercent/100),constant:-CGFloat(profile.horizontalInset*2))
+        ])
+    }
     private func updateCase() {
         for button in letterButtons {
             guard let id=button.accessibilityIdentifier else{continue}
@@ -351,7 +390,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         releaseEmojiCachesIfIdle()
         if theme != 3 {kanekiCached=nil};if theme != 10 {customWall=nil}
         rgbKeys.removeAll(); suggestions.removeAll(); letterButtons.removeAll(); shiftButtons.removeAll(); lastSuggestionWord=nil; previewHolder = nil
-        surface.backgroundColor = hex(palette.bg)
+        surface.backgroundColor = hex(palette.bg);view.backgroundColor=surface.backgroundColor
         updateHeight()
         if settingsOpen { makeSettings(); return }
         if panel == .clipboard { makeClipboard(); return }
@@ -369,15 +408,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let p = profile
         let root = UIStackView(); root.axis = .vertical; root.spacing = CGFloat(p.gap); root.distribution = .fill
         root.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(root)
-        let ratio = CGFloat(widthPercent / 100)
-        NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: holder.topAnchor, constant: 3),
-            root.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -4),
-            root.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
-            root.widthAnchor.constraint(equalTo: holder.widthAnchor, multiplier: ratio, constant: -CGFloat(p.horizontalInset * 2))
-        ])
+        pinRoot(root,to:holder)
         let toolbar = UIStackView(); toolbar.axis = .horizontal; toolbar.spacing = 5; toolbar.alignment = .fill
-        toolbar.heightAnchor.constraint(equalToConstant: preview ? 23 : 38).isActive = true
+        toolbar.heightAnchor.constraint(equalToConstant: preview ? 23 : toolbarHeight).isActive = true
         let toolbarItems=[("clipboard","clipboard","Clips"),("settings","gearshape","Settings")]
         
         for (id, symbol, title) in toolbarItems {
@@ -396,6 +429,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let samples = arabic ? ["مرحبا","كيف","شكراً"] : ["the","you","and"]
         for sample in samples {
             let b = UIButton(type:.system); b.setTitle(preview ? sample : "",for:.normal); b.setTitleColor(ink,for:.normal)
+            b.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
             b.titleLabel?.font = .systemFont(ofSize:preview ? 12 : 15,weight:.medium)
             b.titleLabel?.adjustsFontSizeToFitWidth=true
             b.addAction(UIAction { [weak self, weak b] _ in if let text=b?.currentTitle, !text.isEmpty { self?.acceptSuggestion(text) } }, for:.touchUpInside)
@@ -403,9 +437,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             if !preview { suggestions.append(b) }; suggestionStack.addArrangedSubview(b)
         }
         toolbar.addArrangedSubview(suggestionStack)
+        if isWide && !preview {
+            let splitButton=toolButton(splitActive ? "keyboard" : "rectangle.split.2x1",label:splitActive ? "Full keyboard":"Split keyboard"){[weak self] in
+                guard let self=self else{return};self.profile.mode=self.splitActive ? 1:2;self.persist();self.rebuild()
+            }
+            splitButton.widthAnchor.constraint(equalToConstant:32).isActive=true
+            toolbar.addArrangedSubview(splitButton)
+        }
         root.addArrangedSubview(toolbar)
-        let split = isWide && (p.mode == 0 || p.mode == 2)
-        if split {
+        if splitActive {
             root.addArrangedSubview(makeSplitKeyboard(preview:preview))
             return
         }
@@ -415,21 +455,55 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         for (index, letters) in activeRows.enumerated() {
             var keys = letters.map { ($0, $0, p.keyWidths[$0] ?? 1) }
             if index == 2 {
-                if !arabic || (!preview && page != .letters) { keys.insert(("shift", page == .letters || preview ? "⇧" : (page == .numbers ? "#+=" : "123"), 1.35), at: 0) }
+                if !arabic || (!preview && page != .letters) { keys.insert(("shift", page == .letters || preview ? "⇧" : (page == .numbers ? "#+=" : "123"), 1.35*(p.keyWidths["shift"] ?? 1)), at: 0) }
                 if arabic && (preview || page == .letters) {keys.append(("spacer","",0.55))}
-                keys.append(("delete","⌫",1.35))
+                keys.append(("delete","⌫",1.35*(p.keyWidths["delete"] ?? 1)))
             }
             let stagger = !arabic && (preview || page == .letters) && index == 1
             keyboard.addArrangedSubview(makeRow(keys, split: false, stagger: stagger, preview: preview))
         }
-        var bottom: [(String,String,Double)] = [
-            ("page", preview || page == .letters ? (arabic && arabicDigits ? "١٢٣":"123") : (arabic ? "أبج" : "ABC"),1.35),
-            ("globe","",0.9),("emoji","",0.9),("lang",arabic ? "EN" : "عربي",1.12),
-            ("space",arabic ? "العربية" : "English",p.space)
-        ]
-        if arabic {bottom.append(("marks","◌َ",0.8))}
-        bottom.append(("return","",1.5))
-        keyboard.addArrangedSubview(makeRow(bottom, split: false, preview: preview))
+        keyboard.addArrangedSubview(makeRow(fullBottom(preview:preview),split:false,preview:preview))
+    }
+    private typealias KeyEntry = (String,String,Double)
+    private func pageEntry(preview:Bool) -> KeyEntry {
+        ("page",preview || page == .letters || panel == .emoji ? (arabic && arabicDigits ? "١٢٣":"123"):(arabic ? "أبج":"ABC"),1.15)
+    }
+    private func emojiEntry(preview:Bool) -> KeyEntry {
+        ("emoji",!preview && panel == .emoji ? (arabic ? "أبج":"ABC"):"",1.15)
+    }
+    private func fullBottom(preview:Bool) -> [KeyEntry] {
+        var keys:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview),("lang",arabic ? "EN":"عربي",1.1),("space",arabic ? "العربية":"English",profile.space)]
+        if arabic {keys.append(("marks","◌َ",0.85))}
+        keys.append(("return","",1.45))
+        return keys.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? 1)*entry.2)}
+    }
+    private func splitBottom(preview:Bool) -> ([KeyEntry],[KeyEntry]) {
+        let left:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview),("space",arabic ? "العربية":"English",leftSpace)]
+        var right:[KeyEntry]=[("space",arabic ? "العربية":"English",rightSpace),("lang",arabic ? "EN":"عربي",1.15)]
+        if arabic {right.append(("marks","◌َ",0.9))}
+        right.append(("return","",1.4))
+        func weighted(_ list:[KeyEntry])->[KeyEntry] {list.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? 1)*entry.2)}}
+        return (weighted(left),weighted(right))
+    }
+    private func pinBanks(_ left:UIView,_ right:UIView,in holder:UIView) {
+        for bank in [left,right] {
+            bank.translatesAutoresizingMaskIntoConstraints=false;holder.addSubview(bank)
+        }
+        NSLayoutConstraint.activate([
+            left.leftAnchor.constraint(equalTo:holder.leftAnchor),right.rightAnchor.constraint(equalTo:holder.rightAnchor),
+            left.topAnchor.constraint(equalTo:holder.topAnchor),left.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
+            right.topAnchor.constraint(equalTo:holder.topAnchor),right.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
+            left.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(leftWidth/200),constant:-4),
+            right.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(rightWidth/200),constant:-4),
+            right.leftAnchor.constraint(greaterThanOrEqualTo:left.rightAnchor,constant:8)
+        ])
+    }
+    private func bottomBar(preview:Bool) -> UIView {
+        if !splitActive {return makeRow(fullBottom(preview:preview),split:false,preview:preview)}
+        let wrapper=UIView()
+        let (l,r)=splitBottom(preview:preview)
+        pinBanks(makeRow(l,split:false,preview:preview),makeRow(r,split:false,preview:preview),in:wrapper)
+        return wrapper
     }
     // Independent banks anchored to physical display edges. Neither bank stretches across
     // the center; each has its own four rows and a working space key.
@@ -439,17 +513,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let left=UIStackView(),right=UIStackView()
         for bank in [left,right] {
             bank.axis = .vertical;bank.distribution = .fillEqually;bank.spacing=CGFloat(p.gap)
-            bank.translatesAutoresizingMaskIntoConstraints=false; bank.semanticContentAttribute = .forceLeftToRight
-            holder.addSubview(bank)
+            bank.semanticContentAttribute = .forceLeftToRight
         }
-        NSLayoutConstraint.activate([
-            left.leftAnchor.constraint(equalTo:holder.leftAnchor),right.rightAnchor.constraint(equalTo:holder.rightAnchor),
-            left.topAnchor.constraint(equalTo:holder.topAnchor),left.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
-            right.topAnchor.constraint(equalTo:holder.topAnchor),right.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
-            left.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(leftWidth/200),constant:-5),
-            right.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(rightWidth/200),constant:-5),
-            right.leftAnchor.constraint(greaterThanOrEqualTo:left.rightAnchor,constant:10)
-        ])
+        pinBanks(left,right,in:holder)
         let active=preview ? letterRows:rows
         for (index,letters) in active.enumerated(){
             let pivot = !arabic && (preview || page == .letters) && index==2 ? 4 : (letters.count+1)/2
@@ -457,24 +523,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             var r=letters.dropFirst(pivot).map{($0,$0,p.keyWidths[$0] ?? 1)}
             if index==2 {
                 if !arabic || (!preview && page != .letters) {
-                    l.insert(("shift",page == .letters || preview ? "⇧":(page == .numbers ? "#+=":"123"),1.2),at:0)
+                    l.insert(("shift",page == .letters || preview ? "⇧":(page == .numbers ? "#+=":"123"),1.2*(p.keyWidths["shift"] ?? 1)),at:0)
                 }
-                r.append(("delete","⌫",1.2))
+                r.append(("delete","⌫",1.2*(p.keyWidths["delete"] ?? 1)))
             }
             // Maintain comparable key pitch on shorter rows, instead of inflating the few keys.
             let baseline=arabic ? 6.0:5.0
             let leftUnits=l.reduce(0.0){$0+$1.2},rightUnits=r.reduce(0.0){$0+$1.2}
-            let lPad=max(0,baseline-leftUnits)/2,rPad=max(0,baseline-rightUnits)/2
-            left.addArrangedSubview(makeRow(l,split:false,preview:preview,leftPadding:lPad,rightPadding:lPad))
-            right.addArrangedSubview(makeRow(r,split:false,preview:preview,leftPadding:rPad,rightPadding:rPad))
+            let lPad=max(0,baseline-leftUnits)*0.35,rPad=max(0,baseline-rightUnits)*0.35
+            // Reclaim the outside edge; any short-row inset is toward the fold.
+            left.addArrangedSubview(makeRow(l,split:false,preview:preview,rightPadding:lPad))
+            right.addArrangedSubview(makeRow(r,split:false,preview:preview,leftPadding:rPad))
         }
-        let leftBottom:[(String,String,Double)]=[
-            ("page",preview || page == .letters ? (arabic && arabicDigits ? "١٢٣":"123"):(arabic ? "أبج":"ABC"),1.1),("globe","",0.9),("emoji","",0.9),
-            ("lang",arabic ? "EN":"عربي",1.0),("space",arabic ? "ع":"EN",leftSpace)
-        ]
-        var rightBottom:[(String,String,Double)]=[("space",arabic ? "ع":"EN",rightSpace)]
-        if arabic {rightBottom.append(("marks","◌َ",0.8))}
-        rightBottom.append(("return","",1.3))
+        let (leftBottom,rightBottom)=splitBottom(preview:preview)
         left.addArrangedSubview(makeRow(leftBottom,split:false,preview:preview))
         right.addArrangedSubview(makeRow(rightBottom,split:false,preview:preview))
         return holder
@@ -508,7 +569,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let btn = DuoKey(type: .custom); btn.accessibilityIdentifier = id; btn.touchSlop=CGFloat(profile.gap)/2
         let symbols = ["globe":"globe","emoji":"face.smiling","delete":"delete.left","return":"return","shift": (shifted || caps ? "shift.fill" : "shift")]
         let special = ["page","globe","emoji","lang","return","shift","delete","marks"].contains(id)
-        let iconAllowed = id != "shift" || page == .letters || preview
+        let iconAllowed = (id != "shift" || page == .letters || preview) && !(id == "emoji" && !preview && panel == .emoji)
         let returnLabel: String? = {
             guard id == "return",!preview else{return nil}
             switch textDocumentProxy.returnKeyType {
@@ -528,7 +589,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let displayed = (!arabic && (page == .letters || preview) && (shifted || caps) && id.count == 1) ? label.uppercased() : label
             btn.setTitle(displayed, for: .normal)
         }
-        btn.accessibilityLabel = ["globe":"Next keyboard","emoji":"Emoji keyboard","marks":"Arabic diacritics","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","lang":"Switch language","page":"Numbers or letters"][id] ?? label
+        btn.accessibilityLabel = id == "emoji" && !preview && panel == .emoji ? "Back to "+(arabic ? "Arabic":"English") : ["globe":"Next keyboard","emoji":"Emoji keyboard","marks":"Arabic diacritics","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","lang":"Switch language","page":"Numbers or letters"][id] ?? label
         btn.setTitleColor(ink, for: .normal)
         let size = CGFloat(profile.font) * (preview ? 0.66 : 1)
         btn.titleLabel?.font = .systemFont(ofSize: size * (special || id == "space" ? 0.72 : 1), weight: .regular)
@@ -649,12 +710,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         case "return": textDocumentProxy.insertText("\n");manuallyShifted=false;updateAutomaticCase()
         case "period": textDocumentProxy.insertText(arabic ? "،" : ".")
         case "globe": advanceToNextInputMode()
-        case "lang": arabic.toggle(); shifted = false; caps = false; page = .letters; persist(); rebuild()
+        case "lang": arabic.toggle(); shifted = false; caps = false; page = .letters; panel = .typing; persist(); rebuild()
         case "settings": settingsOpen = true; selectedKey = arabic ? "ا" : "a"; settingsTab=0; rebuild()
         case "clipboard": panel = .clipboard; clipMessage=""; rebuild()
-        case "emoji": panel = .emoji; emojiSearching=false; emojiQuery=""; rebuild()
-        case "marks": page = page == .marks ? .letters:.marks; rebuild()
-        case "page": page = page == .letters ? .numbers : .letters; rebuild()
+        case "emoji":
+            if panel == .emoji {panel = .typing;page = .letters}
+            else {panel = .emoji;searchArabic=arabic}
+            emojiSearching=false;emojiQuery="";rebuild()
+        case "marks": page = page == .marks ? .letters:.marks; panel = .typing; rebuild()
+        case "page": page = panel == .emoji || page == .letters ? .numbers : .letters; panel = .typing; rebuild()
         case "shift":
             manuallyShifted = true
             if page == .marks { page = .letters; rebuild(); return }
@@ -860,20 +924,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         else {jumpToEmojiCategory(emojiCategory)}
     }
     private func makeEmoji() {
-        let root=UIStackView();root.axis = .vertical;root.spacing=5;root.translatesAutoresizingMaskIntoConstraints=false
+        let root=UIStackView();root.axis = .vertical;root.spacing=CGFloat(profile.gap);root.translatesAutoresizingMaskIntoConstraints=false
         surface.addSubview(root)
-        NSLayoutConstraint.activate([root.topAnchor.constraint(equalTo:surface.topAnchor,constant:6),root.bottomAnchor.constraint(equalTo:surface.bottomAnchor,constant:-5),root.leftAnchor.constraint(equalTo:surface.leftAnchor,constant:7),root.rightAnchor.constraint(equalTo:surface.rightAnchor,constant:-7)])
+        pinRoot(root,to:surface)
         emojiTabs.removeAll()
         let heading=UILabel();heading.textColor=ink.withAlphaComponent(0.75);heading.font = .systemFont(ofSize:12,weight:.semibold)
         emojiHeading=heading
         let search=UIStackView();search.axis = .horizontal;search.spacing=4
-        let back=actionButton(arabic ? "أبج":"ABC"){[weak self] in self?.panel = .typing;self?.rebuild()};back.widthAnchor.constraint(equalToConstant:47).isActive=true
         let toggle=toolButton("magnifyingglass",label:"Search emojis"){[weak self] in self?.emojiSearching=true;self?.rebuild()};toggle.widthAnchor.constraint(equalToConstant:32).isActive=true
-        let query=UILabel();query.textColor=ink;query.font = .systemFont(ofSize:14);query.text=emojiQuery.isEmpty ? "Search emojis" : emojiQuery;queryLabel=query
+        let query=UILabel();query.textColor=ink;query.font = .systemFont(ofSize:14);query.text=emojiQuery.isEmpty ? (searchArabic ? "ابحث عن الرموز":"Search emojis") : emojiQuery;queryLabel=query
         query.backgroundColor=hex(palette.special).withAlphaComponent(0.65);query.layer.cornerRadius=7;query.clipsToBounds=true;query.isUserInteractionEnabled=true;query.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(openEmojiSearch)))
         let clear=toolButton("xmark.circle",label:"Clear emoji search"){[weak self] in self?.emojiQuery="";self?.reloadEmoji()};clear.widthAnchor.constraint(equalToConstant:30).isActive=true
-        search.addArrangedSubview(back);search.addArrangedSubview(toggle);search.addArrangedSubview(query);search.addArrangedSubview(clear)
-        search.heightAnchor.constraint(equalToConstant:36).isActive=true;root.addArrangedSubview(search);root.addArrangedSubview(heading)
+        search.addArrangedSubview(toggle);search.addArrangedSubview(query);search.addArrangedSubview(clear)
+        search.heightAnchor.constraint(equalToConstant:toolbarHeight).isActive=true;root.addArrangedSubview(search);root.addArrangedSubview(heading)
         let layout=UICollectionViewFlowLayout();layout.scrollDirection = .horizontal;layout.minimumInteritemSpacing=2;layout.minimumLineSpacing=3
         layout.sectionInset=UIEdgeInsets(top:1,left:3,bottom:1,right:9)
         let grid=UICollectionView(frame:.zero,collectionViewLayout:layout);grid.backgroundColor = .clear;grid.dataSource=self;grid.delegate=self
@@ -891,7 +954,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             }
             let del=toolButton("delete.left",label:"Delete"){[weak self] in self?.textDocumentProxy.deleteBackward()}
             bottom.addArrangedSubview(del)
-            bottom.heightAnchor.constraint(equalToConstant:37).isActive=true;root.addArrangedSubview(bottom)
+            bottom.heightAnchor.constraint(equalToConstant:landscape ? 27 : 34).isActive=true;root.addArrangedSubview(bottom)
         }
         if emojiSearching {
             let mini=UIStackView();mini.axis = .vertical;mini.distribution = .fillEqually;mini.spacing=2
@@ -908,8 +971,13 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             for (label, action) in [(searchArabic ? "EN":"عربي",0),("Space",1),("⌫",2),("Done",3)] {
                 let b=UIButton(type:.system);b.setTitle(label,for:.normal);b.setTitleColor(ink,for:.normal);b.backgroundColor=hex(palette.special);b.layer.cornerRadius=5;b.titleLabel?.font = .systemFont(ofSize:13)
                 b.addAction(UIAction{[weak self] _ in guard let self=self else{return};switch action {case 0:self.searchArabic.toggle();self.rebuild();case 1:self.emojiQuery.append(" ");self.queueEmojiSearch();case 2:if !self.emojiQuery.isEmpty{self.emojiQuery.removeLast()};self.queueEmojiSearch();default:self.emojiSearching=false;self.emojiQuery="";self.rebuild()}},for:.touchUpInside);tools.addArrangedSubview(b)
-            };mini.addArrangedSubview(tools);mini.heightAnchor.constraint(equalToConstant:120).isActive=true;root.addArrangedSubview(mini)
+            };mini.addArrangedSubview(tools);mini.heightAnchor.constraint(equalToConstant:landscape || profile.height<245 ? 90 : 108).isActive=true;root.addArrangedSubview(mini)
         }
+        let footer=bottomBar(preview:false)
+        root.addArrangedSubview(footer)
+        // Exactly the typing row's position, width and nominal height.
+        footer.heightAnchor.constraint(equalTo:root.heightAnchor,multiplier:0.25,constant:-toolbarHeight/4-CGFloat(profile.gap)).isActive=true
+        let gridMinimum=grid.heightAnchor.constraint(greaterThanOrEqualToConstant:20);gridMinimum.priority = .defaultHigh;gridMinimum.isActive=true
         reloadEmoji()
     }
     @objc private func openEmojiSearch(){emojiSearching=true;rebuild()}
@@ -976,7 +1044,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         makeKeyboard(in:holder,preview:true); startRGB()
     }
     private func makeSettings() {
-        let outer=panelStack(isWide ? "Wide display · Customize" : "Cover display · Customize")
+        let outer=panelStack(landscape ? "Landscape · Customize" : (isWide ? "Wide display · Customize" : "Cover display · Customize"))
         // Replace the standard back button with a clearly identified Done action.
         if let header=outer.arrangedSubviews.first as? UIStackView {
             if let back=header.arrangedSubviews.first { header.removeArrangedSubview(back); back.removeFromSuperview() }
@@ -1015,12 +1083,13 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             slider("Keyboard height (pt)",200...400,profile.height){[weak self] in self?.profile.height=$0}
             slider("Side margin (pt)",0...18,profile.horizontalInset){[weak self] in self?.profile.horizontalInset=$0}
             slider("Key spacing (pt)",1...10,profile.gap){[weak self] in self?.profile.gap=$0}
-            content.addArrangedSubview(actionButton("Reset this display"){[weak self] in guard let self=self else{return};self.profile=Profile();self.widthPercent=100;self.leftWidth=75;self.rightWidth=75;self.leftSpace=3.4;self.rightSpace=3.4;self.persist();self.rebuild()})
+            content.addArrangedSubview(actionButton("Reset this display"){[weak self] in guard let self=self else{return};self.profile=self.landscape ? Profile(height:225,mode:0) : (self.isWide ? Profile(height:285,mode:0):Profile());self.widthPercent=100;self.leftWidth=94;self.rightWidth=94;self.leftSpace=5;self.rightSpace=5;self.persist();self.rebuild()})
         case 1:
             slider("Letter size (pt)",14...34,profile.font){[weak self] in self?.profile.font=$0}
             slider("Spacebar width (relative)",2...9,profile.space){[weak self] in self?.profile.space=$0}
             let key=actionButton("Choose key: "+selectedKey){}
-            key.menu=UIMenu(children:letterRows.flatMap{$0}.map{ k in UIAction(title:k){[weak self] _ in self?.selectedKey=k;self?.rebuild()} });key.showsMenuAsPrimaryAction=true;content.addArrangedSubview(key)
+            let adjustable=letterRows.flatMap{$0}+["page","globe","emoji","lang","marks","return","shift","delete"]
+            key.menu=UIMenu(children:adjustable.map{ k in UIAction(title:k){[weak self] _ in self?.selectedKey=k;self?.rebuild()} });key.showsMenuAsPrimaryAction=true;content.addArrangedSubview(key)
             slider("Width of "+selectedKey,0.6...2,profile.keyWidths[selectedKey] ?? 1){[weak self] v in guard let self=self else{return};self.profile.keyWidths[self.selectedKey]=v}
             segment("Preview language",["English","العربية"],arabic ? 1:0){[weak self] v in self?.arabic=v==1;self?.selectedKey=v==1 ? "ا":"a";self?.persist();self?.rebuild()}
         case 2:
@@ -1031,9 +1100,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
                 content.addArrangedSubview(label("Each side is independent. 100% fills its half; smaller values leave more space between your thumbs."))
                 slider("Left bank width %",48...100,leftWidth){[weak self] in self?.leftWidth=$0}
                 slider("Right bank width %",48...100,rightWidth){[weak self] in self?.rightWidth=$0}
-                slider("Left spacebar width",1.0...6.0,leftSpace){[weak self] in self?.leftSpace=$0}
-                slider("Right spacebar width",1.0...6.0,rightSpace){[weak self] in self?.rightSpace=$0}
-                content.addArrangedSubview(actionButton("Reset split layout"){[weak self] in guard let self=self else{return};self.leftWidth=75;self.rightWidth=75;self.leftSpace=3.4;self.rightSpace=3.4;self.rebuild()})
+                slider("Left spacebar width",1.0...9.0,leftSpace){[weak self] in self?.leftSpace=$0}
+                slider("Right spacebar width",1.0...9.0,rightSpace){[weak self] in self?.rightSpace=$0}
+                content.addArrangedSubview(actionButton("Reset split layout"){[weak self] in guard let self=self else{return};self.leftWidth=94;self.rightWidth=94;self.leftSpace=5;self.rightSpace=5;self.rebuild()})
             }
         case 3:
             segment("Key lighting",["Off","Static RGB","RGB wave"],rgb){[weak self] in self?.rgb=$0;self?.persist();self?.rebuild()}

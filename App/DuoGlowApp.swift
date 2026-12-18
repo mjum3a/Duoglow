@@ -18,7 +18,7 @@ struct HomeView: View {
                             .background(LinearGradient(colors:[.purple,.cyan],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:17))
                         VStack(alignment:.leading,spacing:3) {
                             Text("Mikey").font(.system(size:34,weight:.bold,design:.rounded))
-                            Text("Version 2.2.4 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Version 2.2.5 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                     let wide=geo.size.width>620
@@ -38,7 +38,7 @@ struct HomeView: View {
     private var practiceCard: some View {
         VStack(alignment:.leading,spacing:12){
             Label("Live preview & setup",systemImage:"slider.horizontal.3").font(.title2.bold())
-            Text("Tap below, switch to Mikey, then tap Settings (the gear). The keyboard preview updates with your adjustments. Tap the smiley beside the globe for emoji search and tones, or Themes for Kaneki artwork and your own copied photo.").foregroundStyle(.secondary)
+            Text("Tap below, switch to Mikey, then tap Settings (the gear). The keyboard preview updates with your adjustments. Tap the smiley beside the globe for emoji search and tones; tap ABC or أبج in that same bottom-row position to return, or Themes for Kaneki artwork and your own copied photo.").foregroundStyle(.secondary)
             TextEditor(text:$practice).frame(minHeight:100).padding(5).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).stroke(.secondary.opacity(0.25)))
             Button("Clear practice text"){practice=""}.font(.subheadline)
         }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
@@ -50,7 +50,7 @@ struct HomeView: View {
             Text("2. Add New Keyboard → Mikey.")
             Text("3. Use the globe key to switch.")
             Text("4. For clipboard only, tap Mikey in Settings and enable Allow Full Access.")
-            Text("Full width is the default. Unfold your Duo, open the keyboard settings and choose Split, then enable Split layout to resize both thumb banks and spacebars independently.").font(.footnote).foregroundStyle(.secondary)
+            Text("Unfold your Duo and use the toolbar layout button to switch between full width and split. Each display and landscape orientation has independent sizing; both split spacebars and other keys can be adjusted in Settings.").font(.footnote).foregroundStyle(.secondary)
         }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
     }
 }
