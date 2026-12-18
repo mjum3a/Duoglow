@@ -1,6 +1,18 @@
 import UIKit
 
-final class KeyboardViewController: UIInputViewController {
+private final class DuoEmojiCell: UICollectionViewCell {
+    let glyph = UILabel()
+    override init(frame: CGRect) {
+        super.init(frame:frame)
+        glyph.translatesAutoresizingMaskIntoConstraints=false; glyph.textAlignment = .center
+        glyph.font = .systemFont(ofSize:31); glyph.adjustsFontSizeToFitWidth=true
+        contentView.addSubview(glyph)
+        NSLayoutConstraint.activate([glyph.topAnchor.constraint(equalTo:contentView.topAnchor),glyph.bottomAnchor.constraint(equalTo:contentView.bottomAnchor),glyph.leftAnchor.constraint(equalTo:contentView.leftAnchor),glyph.rightAnchor.constraint(equalTo:contentView.rightAnchor)])
+        isAccessibilityElement=true
+    }
+    required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
+}
+final class KeyboardViewController: UIInputViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     private struct Profile: Codable {
         var height: Double = 285
         var horizontalInset: Double = 0
@@ -10,13 +22,37 @@ final class KeyboardViewController: UIInputViewController {
         var mode: Int = 1 // automatic, full, split
         var keyWidths: [String: Double] = [:]
     }
-    private enum Page: Equatable { case letters, numbers, symbols }
+    private enum Page: Equatable { case letters, numbers, symbols, marks }
     private enum Panel: Equatable { case typing, clipboard, emoji }
     private struct Clip: Codable { var text: String; var pinned: Bool = false }
     private var panel: Panel = .typing
     private var clips: [Clip] = []
     private var clipMessage = ""
     private var emojiCategory = 0
+    private var emojiQuery=""
+    private var emojiSearching=false
+    private var searchArabic=false
+    private weak var emojiGrid:UICollectionView?
+    private weak var queryLabel:UILabel?
+    private var shownEmoji:[EmojiEntry]=[]
+    private struct EmojiEntry: Codable {
+        var emoji:String;var name:String;var group:String;var keywords:String;var variants:[String]
+    }
+    private let emojiGroups=["Smileys & Emotion","People & Body","Animals & Nature","Food & Drink","Travel & Places","Activities","Objects","Symbols","Flags"]
+    private lazy var emojiCatalog:[EmojiEntry] = {
+        if let url=Bundle.main.url(forResource:"EmojiCatalog",withExtension:"json"),let data=try? Data(contentsOf:url),let records=try? JSONDecoder().decode([EmojiEntry].self,from:data),!records.isEmpty{return records}
+        return ["😀","😂","❤️","👍","😭","🥹","🔥","🇧🇭"].map{EmojiEntry(emoji:$0,name:$0,group:"Smileys & Emotion",keywords:"",variants:[])}
+    }()
+    private var emojiRecents:[String] { get { prefs.stringArray(forKey:"emojiRecentV3") ?? ["😂","❤️","👍","😭","🔥","🇧🇭"] } set {prefs.set(newValue,forKey:"emojiRecentV3")} }
+    private var customWall:UIImage?
+    private lazy var kanekiWall:UIImage? = {
+        guard let url=Bundle.main.url(forResource:"Kaneki",withExtension:"jpg") else{return nil};return UIImage(contentsOfFile:url.path)
+    }()
+    private var artwork:UIImage? { theme==3 ? kanekiWall : (theme==10 ? customWall:nil) }
+    private var artOpacity:Double {get{prefs.object(forKey:"artOpacity") as? Double ?? 0.75} set{prefs.set(newValue,forKey:"artOpacity")}}
+    private var keyOpacity:Double {get{prefs.object(forKey:"keyOpacity") as? Double ?? 0.58} set{prefs.set(newValue,forKey:"keyOpacity")}}
+    private var arabicDigits:Bool {get{prefs.object(forKey:"arabicDigits") as? Bool ?? true} set{prefs.set(newValue,forKey:"arabicDigits")}}
+
     private var theme = 0
     private var suggestionsEnabled = true
     private var suggestions: [UIButton] = []
@@ -30,7 +66,17 @@ final class KeyboardViewController: UIInputViewController {
         get { prefs.object(forKey: isWide ? "wideWidth" : "coverWidth") as? Double ?? 100 }
         set { prefs.set(newValue, forKey: isWide ? "wideWidth" : "coverWidth") }
     }
-    private let themeNames = ["Automatic", "Frost", "Graphite", "Kaneki • Crimson", "Night Circuit", "Aurora", "Ocean", "Sakura", "Ember", "Gold"]
+    private func splitValue(_ name: String, fallback: Double) -> Double {
+        prefs.object(forKey: (isWide ? "wide." : "cover.") + name) as? Double ?? fallback
+    }
+    private func setSplitValue(_ name: String, _ value: Double) {
+        prefs.set(value, forKey: (isWide ? "wide." : "cover.") + name)
+    }
+    private var leftWidth: Double { get { splitValue("leftWidth", fallback:75) } set { setSplitValue("leftWidth",newValue) } }
+    private var rightWidth: Double { get { splitValue("rightWidth", fallback:75) } set { setSplitValue("rightWidth",newValue) } }
+    private var leftSpace: Double { get { splitValue("leftSpace", fallback:3.4) } set { setSplitValue("leftSpace",newValue) } }
+    private var rightSpace: Double { get { splitValue("rightSpace", fallback:3.4) } set { setSplitValue("rightSpace",newValue) } }
+    private let themeNames = ["Automatic", "Frost", "Graphite", "Kaneki • Crimson", "Night Circuit", "Aurora", "Ocean", "Sakura", "Ember", "Gold","My photo"]
     private struct Palette {
         let bg: UInt32; let keys: UInt32; let special: UInt32; let text: UInt32; let accent: UInt32
     }
@@ -48,6 +94,7 @@ final class KeyboardViewController: UIInputViewController {
         case 7: return Palette(bg:0x3D253D,keys:0x68435C,special:0x905B78,text:0xFFF1F6,accent:0xFFB5CD)
         case 8: return Palette(bg:0x231712,keys:0x442920,special:0x7E3825,text:0xFFE4D0,accent:0xFF864B)
         case 9: return Palette(bg:0x171712,keys:0x303023,special:0x615331,text:0xFCF1CB,accent:0xE5BA61)
+        case 10: return Palette(bg:0x101115,keys:0x252830,special:0x333744,text:0xFFFFFF,accent:0xB7C9EC)
         default: return darkMode ? Palette(bg:0x25262B,keys:0x41434A,special:0x33353B,text:0xF5F5F7,accent:0xA6B7D7) : Palette(bg:0xD5D9E1,keys:0xFFFFFF,special:0xBBC2CE,text:0x151822,accent:0x416AA0)
         }
     }
@@ -63,6 +110,7 @@ final class KeyboardViewController: UIInputViewController {
     private var shifted = false
     private var caps = false
     private var lastShift: Date?
+    private var manuallyShifted = false
     private var page: Page = .letters
     private var settingsOpen = false
     private var lastWidth: CGFloat = 0
@@ -90,6 +138,7 @@ final class KeyboardViewController: UIInputViewController {
             prefs.set(true, forKey: "v2FullWidthMigration")
         }
         theme = prefs.integer(forKey: "themeV2")
+        if let data=prefs.data(forKey:"customWallpaperV3"){customWall=UIImage(data:data)}
         suggestionsEnabled = prefs.object(forKey: "suggestionsEnabled") as? Bool ?? true
         if let data = prefs.data(forKey: "savedClipsV2"), let saved = try? JSONDecoder().decode([Clip].self, from: data) { clips = saved }
         rgb = prefs.integer(forKey: "rgb")
@@ -138,11 +187,12 @@ final class KeyboardViewController: UIInputViewController {
         return [Array("qwertyuiop").map(String.init), Array("asdfghjkl").map(String.init), Array("zxcvbnm").map(String.init)]
     }
     private var rows: [[String]] {
-        let nums = arabic ? Array("١٢٣٤٥٦٧٨٩٠").map(String.init) : Array("1234567890").map(String.init)
+        let nums = arabic && arabicDigits ? Array("١٢٣٤٥٦٧٨٩٠").map(String.init) : Array("1234567890").map(String.init)
         switch page {
         case .letters: return letterRows
-        case .numbers: return [nums, ["-","/",":",";","(",")","$","&","@","\""], [".",",","?","!","'","%","+","="]]
+        case .numbers: return [nums, ["-","/",":",arabic ? "؛":";","(",")","$","&","@","\""], [".",arabic ? "،":",",arabic ? "؟":"?","!","'","%","+","="]]
         case .symbols: return [["[","]","{","}","#","%","^","*","+","="],["_","\\","|","~","<",">","€","£","¥","•"],[".","،","؟","!","’","÷","×","₿"]]
+        case .marks: return [["َ","ُ","ِ","ْ","ّ","ً","ٌ","ٍ"],["آ","أ","إ","ٱ","ء","ئ","ؤ","ة"],["ى","ـ","ٰ","،","؛","؟"]]
         }
     }
     private func rebuild() {
@@ -158,6 +208,12 @@ final class KeyboardViewController: UIInputViewController {
         startRGB(); scheduleSuggestions()
     }
     private func makeKeyboard(in holder: UIView, preview: Bool) {
+        if let art=artwork {
+            let wallpaper=UIImageView(image:art);wallpaper.contentMode = .scaleAspectFill;wallpaper.clipsToBounds=true;wallpaper.alpha=CGFloat(artOpacity)
+            wallpaper.isUserInteractionEnabled=false;wallpaper.translatesAutoresizingMaskIntoConstraints=false
+            holder.addSubview(wallpaper)
+            NSLayoutConstraint.activate([wallpaper.topAnchor.constraint(equalTo:holder.topAnchor),wallpaper.bottomAnchor.constraint(equalTo:holder.bottomAnchor),wallpaper.leftAnchor.constraint(equalTo:holder.leftAnchor),wallpaper.rightAnchor.constraint(equalTo:holder.rightAnchor)])
+        }
         let p = profile
         let root = UIStackView(); root.axis = .vertical; root.spacing = CGFloat(p.gap); root.distribution = .fill
         root.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(root)
@@ -170,9 +226,11 @@ final class KeyboardViewController: UIInputViewController {
         ])
         let toolbar = UIStackView(); toolbar.axis = .horizontal; toolbar.spacing = 5; toolbar.alignment = .fill
         toolbar.heightAnchor.constraint(equalToConstant: preview ? 23 : 34).isActive = true
-        for (id, symbol) in [("clipboard","clipboard"),("emoji","face.smiling"),("settings","slider.horizontal.3")] {
+        var toolbarItems=[("clipboard","clipboard"),("emoji","face.smiling"),("settings","slider.horizontal.3")]
+        if arabic { toolbarItems.append(("marks","textformat")) }
+        for (id, symbol) in toolbarItems {
             let b = toolButton(symbol, label:id.capitalized) { [weak self] in self?.press(id) }
-            b.widthAnchor.constraint(equalToConstant: preview ? 26 : 36).isActive = true
+            b.widthAnchor.constraint(equalToConstant: preview ? 23 : (arabic && !isWide ? 28 : 36)).isActive = true
             b.isUserInteractionEnabled = !preview; toolbar.addArrangedSubview(b)
         }
         let suggestionStack=UIStackView(); suggestionStack.axis = .horizontal; suggestionStack.distribution = .fillEqually; suggestionStack.spacing=2
@@ -190,9 +248,13 @@ final class KeyboardViewController: UIInputViewController {
             guard let self=self else{return}; self.profile.mode = self.profile.mode == 2 ? 1 : 2; self.rebuild()
         }; layoutButton.widthAnchor.constraint(equalToConstant:preview ? 26:36).isActive=true; layoutButton.isUserInteractionEnabled = !preview
         toolbar.addArrangedSubview(layoutButton); root.addArrangedSubview(toolbar)
+        let split = isWide && (p.mode == 0 || p.mode == 2)
+        if split {
+            root.addArrangedSubview(makeSplitKeyboard(preview:preview))
+            return
+        }
         let keyboard = UIStackView(); keyboard.axis = .vertical; keyboard.spacing = CGFloat(p.gap); keyboard.distribution = .fillEqually
         root.addArrangedSubview(keyboard)
-        let split = isWide && (p.mode == 0 || p.mode == 2)
         let activeRows = preview ? letterRows : rows
         for (index, letters) in activeRows.enumerated() {
             var keys = letters.map { ($0, $0, p.keyWidths[$0] ?? 1) }
@@ -200,8 +262,8 @@ final class KeyboardViewController: UIInputViewController {
                 if !arabic || (!preview && page != .letters) { keys.insert(("shift", page == .letters || preview ? "⇧" : (page == .numbers ? "#+=" : "123"), 1.35), at: 0) }
                 keys.append(("delete","⌫",1.35))
             }
-            let stagger = !arabic && (preview || page == .letters) && index == 1 && !split
-            keyboard.addArrangedSubview(makeRow(keys, split: split, stagger: stagger, preview: preview))
+            let stagger = !arabic && (preview || page == .letters) && index == 1
+            keyboard.addArrangedSubview(makeRow(keys, split: false, stagger: stagger, preview: preview))
         }
         let bottom: [(String,String,Double)] = [
             ("page", preview || page == .letters ? "123" : (arabic ? "أبج" : "ABC"),1.35),
@@ -210,22 +272,70 @@ final class KeyboardViewController: UIInputViewController {
         ]
         keyboard.addArrangedSubview(makeRow(bottom, split: false, preview: preview))
     }
+    // Independent banks anchored to physical display edges. Neither bank stretches across
+    // the center; each has its own four rows and a working space key.
+    private func makeSplitKeyboard(preview:Bool) -> UIView {
+        let holder=UIView()
+        let p=profile
+        let left=UIStackView(),right=UIStackView()
+        for bank in [left,right] {
+            bank.axis = .vertical;bank.distribution = .fillEqually;bank.spacing=CGFloat(p.gap)
+            bank.translatesAutoresizingMaskIntoConstraints=false; bank.semanticContentAttribute = .forceLeftToRight
+            holder.addSubview(bank)
+        }
+        NSLayoutConstraint.activate([
+            left.leftAnchor.constraint(equalTo:holder.leftAnchor),right.rightAnchor.constraint(equalTo:holder.rightAnchor),
+            left.topAnchor.constraint(equalTo:holder.topAnchor),left.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
+            right.topAnchor.constraint(equalTo:holder.topAnchor),right.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
+            left.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(leftWidth/200),constant:-5),
+            right.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(rightWidth/200),constant:-5),
+            right.leftAnchor.constraint(greaterThanOrEqualTo:left.rightAnchor,constant:10)
+        ])
+        let active=preview ? letterRows:rows
+        for (index,letters) in active.enumerated(){
+            let pivot=(letters.count+1)/2
+            var l=letters.prefix(pivot).map{($0,$0,p.keyWidths[$0] ?? 1)}
+            var r=letters.dropFirst(pivot).map{($0,$0,p.keyWidths[$0] ?? 1)}
+            if index==2 {
+                if !arabic || (!preview && page != .letters) {
+                    l.insert(("shift",page == .letters || preview ? "⇧":(page == .numbers ? "#+=":"123"),1.2),at:0)
+                }
+                r.append(("delete","⌫",1.2))
+            }
+            // Maintain comparable key pitch on shorter rows, instead of inflating the few keys.
+            let baseline=arabic ? 6.0:5.0
+            let leftUnits=l.reduce(0.0){$0+$1.2},rightUnits=r.reduce(0.0){$0+$1.2}
+            let lPad=max(0,baseline-leftUnits)/2,rPad=max(0,baseline-rightUnits)/2
+            left.addArrangedSubview(makeRow(l,split:false,preview:preview,leftPadding:lPad,rightPadding:lPad))
+            right.addArrangedSubview(makeRow(r,split:false,preview:preview,leftPadding:rPad,rightPadding:rPad))
+        }
+        let leftBottom:[(String,String,Double)]=[
+            ("page",preview || page == .letters ? "123":(arabic ? "أبج":"ABC"),1.1),("globe","",0.9),
+            ("lang",arabic ? "EN":"عربي",1.0),("space","",leftSpace)
+        ]
+        let rightBottom:[(String,String,Double)]=[
+            ("space","",rightSpace),("period",arabic ? "،":".",0.8),("return","",1.3)
+        ]
+        left.addArrangedSubview(makeRow(leftBottom,split:false,preview:preview))
+        right.addArrangedSubview(makeRow(rightBottom,split:false,preview:preview))
+        return holder
+    }
     private func toolButton(_ symbol: String, label: String, action: @escaping ()->Void) -> UIButton {
         let b=UIButton(type:.system); b.setImage(UIImage(systemName:symbol),for:.normal); b.tintColor=hex(palette.accent)
         b.accessibilityLabel=label; b.backgroundColor=hex(palette.special).withAlphaComponent(0.65); b.layer.cornerRadius=9
         b.addAction(UIAction{ _ in action() },for:.touchUpInside); return b
     }
-    private func makeRow(_ entries: [(String,String,Double)], split: Bool, stagger: Bool = false, preview: Bool = false) -> UIView {
+    private func makeRow(_ entries: [(String,String,Double)], split: Bool, stagger: Bool = false, preview: Bool = false, leftPadding: Double = 0, rightPadding: Double = 0) -> UIView {
         let row = UIStackView(); row.semanticContentAttribute = .forceLeftToRight; row.axis = .horizontal; row.spacing = CGFloat(profile.gap); row.alignment = .fill
         var weighted: [(UIView,CGFloat)] = []
         func addSpacer(_ weight:CGFloat) { let space=UIView(); row.addArrangedSubview(space); weighted.append((space,weight)) }
-        if stagger { addSpacer(0.45) }
+        if stagger { addSpacer(0.45) }; if leftPadding > 0 { addSpacer(CGFloat(leftPadding)) }
         for (i, entry) in entries.enumerated() {
             if split && i == entries.count / 2 { addSpacer(1.9) }
             let btn = makeKey(id: entry.0, label: entry.1, preview: preview)
             row.addArrangedSubview(btn); weighted.append((btn, CGFloat(max(0.4, entry.2))))
         }
-        if stagger { addSpacer(0.45) }
+        if stagger { addSpacer(0.45) }; if rightPadding > 0 { addSpacer(CGFloat(rightPadding)) }
         if let first = weighted.first {
             for item in weighted.dropFirst() {
                 let c = item.0.widthAnchor.constraint(equalTo: first.0.widthAnchor, multiplier: item.1 / first.1)
@@ -252,7 +362,7 @@ final class KeyboardViewController: UIInputViewController {
         btn.titleLabel?.font = .systemFont(ofSize: size * (special || id == "space" ? 0.72 : 1), weight: .regular)
         btn.titleLabel?.adjustsFontSizeToFitWidth = true; btn.titleLabel?.minimumScaleFactor = 0.5
         btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); btn.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        btn.backgroundColor = special ? hex(palette.special) : keyFill
+        btn.backgroundColor = (special ? hex(palette.special) : keyFill).withAlphaComponent(artwork == nil ? 1 : CGFloat(keyOpacity))
         btn.layer.cornerRadius = preview ? 6 : 9; btn.layer.borderWidth = theme == 3 || theme >= 4 ? 0.8 : 0
         btn.layer.borderColor = hex(palette.accent).withAlphaComponent(0.5).cgColor
         btn.layer.shadowColor=UIColor.black.cgColor; btn.layer.shadowOpacity=0.18; btn.layer.shadowRadius=0; btn.layer.shadowOffset=CGSize(width:0,height:1)
@@ -271,7 +381,7 @@ final class KeyboardViewController: UIInputViewController {
         rgbKeys.append(btn); return btn
     }
     private var alternates: [String:[String]] {
-        ["ا":["أ","إ","آ","ٱ"],"ي":["ى","ئ"],"ه":["ة"],"و":["ؤ"],"ل":["لا","لأ","لإ"],"a":["á","à","â","ä","æ"],"e":["é","è","ê","ë"],"i":["í","ì","î","ï"],"o":["ó","ò","ô","ö"],"u":["ú","ù","û","ü"],"n":["ñ"],"c":["ç"]]
+        ["ا":["أ","إ","آ","ٱ","ٰ"],"ي":["ى","ئ"],"ه":["ة"],"و":["ؤ"],"ل":["لا","لأ","لإ","لآ"],"د":["ذ"],"ت":["ة"],"ر":["ز"],"س":["ش"],"ص":["ض"],"ط":["ظ"],"ح":["ج","خ"],"ع":["غ"],"a":["á","à","â","ä","æ"],"e":["é","è","ê","ë"],"i":["í","ì","î","ï"],"o":["ó","ò","ô","ö"],"u":["ú","ù","û","ü"],"n":["ñ"],"c":["ç"]]
     }
     @objc private func spacePan(_ g: UIPanGestureRecognizer) {
         let delta=g.translation(in:g.view).x
@@ -298,17 +408,20 @@ final class KeyboardViewController: UIInputViewController {
         case "lang": arabic.toggle(); shifted = false; caps = false; page = .letters; persist(); rebuild()
         case "settings": settingsOpen = true; selectedKey = arabic ? "ا" : "a"; settingsTab=0; rebuild()
         case "clipboard": panel = .clipboard; clipMessage=""; rebuild()
-        case "emoji": panel = .emoji; rebuild()
+        case "emoji": panel = .emoji; emojiSearching=false; emojiQuery=""; rebuild()
+        case "marks": page = page == .marks ? .letters:.marks; rebuild()
         case "page": page = page == .letters ? .numbers : .letters; rebuild()
         case "shift":
-            if page != .letters { page = page == .numbers ? .symbols : .numbers }
+            manuallyShifted = true
+            if page == .marks { page = .letters }
+            else if page != .letters { page = page == .numbers ? .symbols : .numbers }
             else if caps { caps = false; shifted = false }
             else if let last = lastShift, Date().timeIntervalSince(last) < 0.4 { caps = true; shifted = true }
             else { shifted.toggle(); lastShift = Date() }
             rebuild()
         default:
             textDocumentProxy.insertText(!arabic && page == .letters && (caps || shifted) ? id.uppercased() : id)
-            if shifted && !caps { shifted = false; rebuild() }
+            if shifted && !caps { shifted = false; manuallyShifted=false; rebuild() }
         }
         scheduleSuggestions()
     }
@@ -349,9 +462,14 @@ final class KeyboardViewController: UIInputViewController {
         var words=arabic ? ["أنا","إن شاء الله","شكراً"] : ["I","the","you"]
         let supported=UITextChecker.availableLanguages
         let language = supported.first{ $0.lowercased().hasPrefix(arabic ? "ar" : "en") }
-        if !word.isEmpty, let end=prior.last, end.isLetter, let lang=language {
+        if !word.isEmpty, let end=prior.last, end.isLetter {
             let range=NSRange(location:0,length:(word as NSString).length)
-            let options=(checker.completions(forPartialWordRange:range,in:word,language:lang) ?? []) + (checker.guesses(forWordRange:range,in:word,language:lang) ?? [])
+            var options:[String]=[]
+            if let lang=language {options=(checker.completions(forPartialWordRange:range,in:word,language:lang) ?? []) + (checker.guesses(forWordRange:range,in:word,language:lang) ?? [])}
+            if arabic {
+                let common=["مرحبا","السلام","عليكم","وعليكم","هلا","شلونك","شلون","شخبارك","الحمدلله","الحمد","تمام","زين","أخبار","شكرا","شكراً","العفو","حياك","الله","إن شاء الله","ما شاء الله","إن شاء","صباح","مساء","الخير","النور","تصبح","بخير","ممكن","أكيد","اي","إي","نعم","لا","مو","ليش","شنو","وين","متى","ابي","أبي","أبغي","ابغي","عادي","وايد","واجد","خلاص","الحين","باجر","أمس","اليوم","توني","عندي","عندك","جديد","جميل","ممتاز","مشكور","مشكورة","يعطيك","العافية","الله يعافيك","مع السلامة","أحبك","أحب","أقدر","أعتقد","آسف","آسفة","لو سمحت","مبروك","تفضل","تفضلي","أنا","أنت","انتي","انت","كيف","ليش","هذي","هذا","هاذي","هاذا","هناك","هني","هنا","إلى","على","مع","عشان","لأن","لكن","يعني","صدق","والله","حلو","حلوة","حبيبي","حبيبتي","بالتوفيق","البحرين","رفاع","الرفاع","المحرق","المنامة"]
+                options += common.filter{$0.hasPrefix(word) && $0 != word}
+            }
             var seen=Set<String>(); words=Array(([word]+options).filter{seen.insert($0).inserted}.prefix(3))
         }
         for (i,b) in suggestions.enumerated(){ b.setTitle(i<words.count ? words[i] : "",for:.normal) }
@@ -414,26 +532,81 @@ final class KeyboardViewController: UIInputViewController {
         if clips.isEmpty { let empty=UILabel();empty.text="No saved clips";empty.textColor=ink;empty.font = .systemFont(ofSize:14);list.addArrangedSubview(empty) }
         else {let clear=actionButton("Clear unpinned clips"){[weak self] in self?.clips.removeAll(where:{!$0.pinned});self?.saveClips();self?.rebuild()};list.addArrangedSubview(clear)}
     }
-    private let emojiGroups = [
-        ["😂","🤣","❤️","😍","🥹","😭","😊","😅","😎","🤔","😐","😬","😮","🥺","😴","😡","👍","🙏","🙌","👏","🔥","💀","✨","💯","🫶","🤍","🖤","💔","🥰","😁","😏","🙂"],
-        ["👋","✌️","🤝","🤟","👌","🤌","👀","💪","🤞","✊","🫡","🤷","🙋","🤦","🫂","🫰"],
-        ["🐱","🐶","🦊","🐺","🦉","🐉","🌸","🌹","🌙","☀️","⭐","🌈","🍃","🌊","❄️","🌋"],
-        ["⚽","🎮","🎧","🎸","📱","💻","🚗","🏎️","🏆","🎯","✈️","☕","🍕","🍔","🎁","🎉"],
-        ["✅","❌","⚠️","❗","❓","💬","🔴","🔵","🟢","🟣","🇧🇭","🇸🇦","🇦🇪","🇰🇼","🇶🇦","🇴🇲"]
-    ]
+    private func emojiByString(_ value:String)->EmojiEntry {
+        if let e=emojiCatalog.first(where:{$0.emoji==value}) {return e}
+        if let e=emojiCatalog.first(where:{$0.variants.contains(value)}) {return EmojiEntry(emoji:value,name:e.name,group:e.group,keywords:e.keywords,variants:[e.emoji]+e.variants.filter{$0 != value})}
+        return EmojiEntry(emoji:value,name:value,group:"Recent",keywords:value,variants:[])
+    }
+    private func insertEmoji(_ value:String) {
+        textDocumentProxy.insertText(value); var recent=emojiRecents.filter{$0 != value};recent.insert(value,at:0);emojiRecents=Array(recent.prefix(80))
+        if emojiCategory==0 && emojiQuery.isEmpty {reloadEmoji()}
+    }
+    private func reloadEmoji() {
+        let query=emojiQuery.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !query.isEmpty {
+            let words=query.lowercased().split(separator:" ").map(String.init)
+            shownEmoji=emojiCatalog.filter{ e in let text=(e.name+" "+e.keywords+" "+e.emoji).lowercased();return words.allSatisfy{text.contains($0)}}
+        } else if emojiCategory==0 {shownEmoji=emojiRecents.map(emojiByString)}
+        else {shownEmoji=emojiCatalog.filter{$0.group==emojiGroups[emojiCategory-1]}}
+        queryLabel?.text=emojiQuery.isEmpty ? (searchArabic ? "ابحث عن الرموز":"Search emojis") : emojiQuery
+        emojiGrid?.reloadData(); emojiGrid?.setContentOffset(.zero,animated:false)
+    }
     private func makeEmoji() {
-        let root=panelStack("Emoji")
-        let tabs=UISegmentedControl(items:["😊","👋","🌙","🎮","❤️"]);tabs.selectedSegmentIndex=emojiCategory
-        tabs.addAction(UIAction{[weak self,weak tabs] _ in self?.emojiCategory=tabs?.selectedSegmentIndex ?? 0; self?.rebuild()},for:.valueChanged);root.addArrangedSubview(tabs)
-        let content=scrollColumn(in:root)
-        let group=emojiGroups[emojiCategory], columns=isWide ? 12:8
-        for start in stride(from:0,to:group.count,by:columns){
-            let row=UIStackView();row.axis = .horizontal;row.distribution = .fillEqually;row.spacing=3
-            for e in group[start..<min(start+columns,group.count)] {
-                let b=actionButton(e){[weak self] in self?.textDocumentProxy.insertText(e)}
-                b.titleLabel?.font = .systemFont(ofSize:25); row.addArrangedSubview(b)
-            };content.addArrangedSubview(row)
+        let root=panelStack("Emoji · "+(emojiCategory==0 ? "Recent":emojiGroups[emojiCategory-1]))
+        let search=UIStackView();search.axis = .horizontal;search.spacing=4
+        let toggle=toolButton("magnifyingglass",label:"Search emojis"){[weak self] in self?.emojiSearching.toggle();self?.rebuild()};toggle.widthAnchor.constraint(equalToConstant:35).isActive=true
+        let query=UILabel();query.textColor=ink;query.font = .systemFont(ofSize:14);query.text=emojiQuery.isEmpty ? "Search emojis" : emojiQuery;queryLabel=query
+        query.isUserInteractionEnabled=true;query.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(openEmojiSearch)))
+        let clear=toolButton("xmark.circle",label:"Clear emoji search"){[weak self] in self?.emojiQuery="";self?.reloadEmoji()};clear.widthAnchor.constraint(equalToConstant:30).isActive=true
+        search.addArrangedSubview(toggle);search.addArrangedSubview(query);search.addArrangedSubview(clear);search.heightAnchor.constraint(equalToConstant:30).isActive=true;root.addArrangedSubview(search)
+        if !emojiSearching {
+            let tabs=UISegmentedControl(items:["◷","☺","👋","🐻","🍕","🚗","⚽","💡","♥","⚑"]);tabs.selectedSegmentIndex=emojiCategory
+            tabs.addAction(UIAction{[weak self,weak tabs] _ in self?.emojiCategory=tabs?.selectedSegmentIndex ?? 0;self?.emojiQuery="";self?.rebuild()},for:.valueChanged);root.addArrangedSubview(tabs)
         }
+        let layout=UICollectionViewFlowLayout();layout.minimumInteritemSpacing=2;layout.minimumLineSpacing=3
+        let grid=UICollectionView(frame:.zero,collectionViewLayout:layout);grid.backgroundColor = .clear; grid.dataSource=self;grid.delegate=self;grid.register(DuoEmojiCell.self,forCellWithReuseIdentifier:"emoji");grid.alwaysBounceVertical=true
+        root.addArrangedSubview(grid);emojiGrid=grid
+        if emojiSearching {
+            let mini=UIStackView();mini.axis = .vertical;mini.distribution = .fillEqually;mini.spacing=2
+            let inputRows=searchArabic ? ["ضصثقفغعهخحج","شسيبلاتنمكط","ئءؤرىةوزظدذ"]:["qwertyuiop","asdfghjkl","zxcvbnm"]
+            for chars in inputRows {
+                let line=UIStackView();line.axis = .horizontal;line.spacing=2;line.distribution = .fillEqually
+                for ch in chars {
+                    let b=UIButton(type:.system);b.setTitle(String(ch),for:.normal);b.setTitleColor(ink,for:.normal);b.backgroundColor=keyFill;b.layer.cornerRadius=4
+                    b.titleLabel?.font = .systemFont(ofSize:15)
+                    b.addAction(UIAction{[weak self] _ in self?.emojiQuery.append(ch);self?.reloadEmoji()},for:.touchUpInside);line.addArrangedSubview(b)
+                };mini.addArrangedSubview(line)
+            }
+            let tools=UIStackView();tools.axis = .horizontal;tools.distribution = .fillEqually;tools.spacing=3
+            for (label, action) in [(searchArabic ? "EN":"عربي",0),("Space",1),("⌫",2),("Done",3)] {
+                let b=UIButton(type:.system);b.setTitle(label,for:.normal);b.setTitleColor(ink,for:.normal);b.backgroundColor=hex(palette.special);b.layer.cornerRadius=5;b.titleLabel?.font = .systemFont(ofSize:13)
+                b.addAction(UIAction{[weak self] _ in guard let self=self else{return};switch action {case 0:self.searchArabic.toggle();self.rebuild();case 1:self.emojiQuery.append(" ");self.reloadEmoji();case 2:if !self.emojiQuery.isEmpty{self.emojiQuery.removeLast()};self.reloadEmoji();default:self.emojiSearching=false;self.rebuild()}},for:.touchUpInside);tools.addArrangedSubview(b)
+            };mini.addArrangedSubview(tools);mini.heightAnchor.constraint(equalToConstant:94).isActive=true;root.addArrangedSubview(mini)
+        }
+        reloadEmoji()
+    }
+    @objc private func openEmojiSearch(){emojiSearching=true;rebuild()}
+    func collectionView(_ collectionView:UICollectionView,numberOfItemsInSection section:Int)->Int {shownEmoji.count}
+    func collectionView(_ collectionView:UICollectionView,cellForItemAt indexPath:IndexPath)->UICollectionViewCell {
+        let cell=collectionView.dequeueReusableCell(withReuseIdentifier:"emoji",for:indexPath) as! DuoEmojiCell
+        let item=shownEmoji[indexPath.item];cell.glyph.text=item.emoji;cell.accessibilityLabel=item.name;return cell
+    }
+    func collectionView(_ collectionView:UICollectionView,didSelectItemAt indexPath:IndexPath) {guard shownEmoji.indices.contains(indexPath.item) else{return};insertEmoji(shownEmoji[indexPath.item].emoji)}
+    func collectionView(_ collectionView:UICollectionView,layout collectionViewLayout:UICollectionViewLayout,sizeForItemAt indexPath:IndexPath)->CGSize {
+        let columns=max(5,Int(collectionView.bounds.width/43));return CGSize(width:max(26,floor((collectionView.bounds.width-CGFloat(columns-1)*2)/CGFloat(columns))),height:41)
+    }
+    func collectionView(_ collectionView:UICollectionView,contextMenuConfigurationForItemAt indexPath:IndexPath,point:CGPoint)->UIContextMenuConfiguration? {
+        guard shownEmoji.indices.contains(indexPath.item) else{return nil}
+        let entry=shownEmoji[indexPath.item];guard !entry.variants.isEmpty else{return nil}
+        return UIContextMenuConfiguration(identifier:nil,previewProvider:nil){[weak self] _ in UIMenu(title:"Skin tones",children:entry.variants.map{ value in UIAction(title:value){[weak self] _ in self?.insertEmoji(value)} })}
+    }
+    private func importWallpaper() {
+        guard hasFullAccess,let image=UIPasteboard.general.image else {return}
+        let scale=min(1,1400/max(image.size.width,image.size.height))
+        let size=CGSize(width:max(1,image.size.width*scale),height:max(1,image.size.height*scale))
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=true
+        let resized=UIGraphicsImageRenderer(size:size,format:format).image{_ in image.draw(in:CGRect(origin:.zero,size:size))}
+        if let d=resized.jpegData(compressionQuality:0.84){prefs.set(d,forKey:"customWallpaperV3");customWall=UIImage(data:d);theme=10;persist();rebuild()}
     }
     private func refreshPreview() {
         guard let holder=previewHolder else{return}
@@ -452,8 +625,9 @@ final class KeyboardViewController: UIInputViewController {
         let preview=UIView(); preview.layer.cornerRadius=12;preview.clipsToBounds=true;outer.addArrangedSubview(preview);previewHolder=preview
         previewHeight=preview.heightAnchor.constraint(equalToConstant:CGFloat(profile.height)*0.50);previewHeight?.priority = .defaultHigh;previewHeight?.isActive=true
         refreshPreview()
-        let tabs=UISegmentedControl(items:["Size","Keys","Themes","Typing"]);tabs.selectedSegmentIndex=settingsTab
-        tabs.addAction(UIAction{[weak self,weak tabs] _ in self?.settingsTab=tabs?.selectedSegmentIndex ?? 0;self?.rebuild()},for:.valueChanged);outer.addArrangedSubview(tabs)
+        let tabs=UISegmentedControl(items:["Size","Keys","Split","Themes","Typing"]);tabs.selectedSegmentIndex=settingsTab
+        tabs.addAction(UIAction{[weak self,weak tabs] _ in guard let self=self else{return};self.settingsTab=tabs?.selectedSegmentIndex ?? 0
+            if self.settingsTab==2 && self.isWide { self.profile.mode=2 };self.rebuild()},for:.valueChanged);outer.addArrangedSubview(tabs)
         let content=scrollColumn(in:outer)
         func label(_ title:String)->UILabel { let l=UILabel();l.text=title;l.textColor=ink;l.font = .systemFont(ofSize:13,weight:.medium);l.numberOfLines=0;return l }
         func slider(_ name:String,_ range:ClosedRange<Float>,_ current:Double,_ changed:@escaping(Double)->Void){
@@ -482,13 +656,31 @@ final class KeyboardViewController: UIInputViewController {
             slider("Width of "+selectedKey,0.6...2,profile.keyWidths[selectedKey] ?? 1){[weak self] v in guard let self=self else{return};self.profile.keyWidths[self.selectedKey]=v}
             segment("Preview language",["English","العربية"],arabic ? 1:0){[weak self] v in self?.arabic=v==1;self?.selectedKey=v==1 ? "ا":"a";self?.persist();self?.rebuild()}
         case 2:
+            if !isWide {
+                content.addArrangedSubview(label("Unfold DuoGlow to adjust the two thumb banks on the wide display."))
+            } else {
+                content.addArrangedSubview(label("Each side is independent. 100% fills its half; smaller values leave more space between your thumbs."))
+                slider("Left bank width %",48...100,leftWidth){[weak self] in self?.leftWidth=$0}
+                slider("Right bank width %",48...100,rightWidth){[weak self] in self?.rightWidth=$0}
+                slider("Left spacebar width",1.0...6.0,leftSpace){[weak self] in self?.leftSpace=$0}
+                slider("Right spacebar width",1.0...6.0,rightSpace){[weak self] in self?.rightSpace=$0}
+                content.addArrangedSubview(actionButton("Reset split layout"){[weak self] in guard let self=self else{return};self.leftWidth=75;self.rightWidth=75;self.leftSpace=3.4;self.rightSpace=3.4;self.rebuild()})
+            }
+        case 3:
             let choose=actionButton("Theme: "+themeNames[min(max(theme,0),themeNames.count-1)]){}
             choose.menu=UIMenu(children:themeNames.enumerated().map{ i,name in UIAction(title:name,state:i==theme ? .on:.off){[weak self] _ in self?.theme=i;self?.persist();self?.rebuild()} });choose.showsMenuAsPrimaryAction=true;content.addArrangedSubview(choose)
+            if theme==3 || theme==10 {
+                slider("Artwork visibility",0.15...1,artOpacity){[weak self] in self?.artOpacity=$0}
+                slider("Key opacity",0.2...1,keyOpacity){[weak self] in self?.keyOpacity=$0}
+            }
+            content.addArrangedSubview(actionButton("Import copied photo"){[weak self] in self?.importWallpaper()})
+            content.addArrangedSubview(label("Copy an image from Photos first. Full Access is required to import it; it stays on your device."))
             segment("RGB",["Off","Static","Animated"],rgb){[weak self] in self?.rgb=$0;self?.persist()}
             slider("RGB speed",0.1...1,speed){[weak self] in self?.speed=$0;self?.persist()}
             content.addArrangedSubview(label("Animated RGB pauses when hidden, in Low Power Mode or with Reduce Motion."))
         default:
             segment("Haptics",["Off","On"],haptic ? 1:0){[weak self] in self?.haptic=$0==1;self?.persist()}
+            segment("Arabic numbers",["123","١٢٣"],arabicDigits ? 1:0){[weak self] in self?.arabicDigits=$0==1}
             segment("Word suggestions",["Off","On"],suggestionsEnabled ? 1:0){[weak self] in self?.suggestionsEnabled=$0==1;self?.persist()}
             content.addArrangedSubview(label("Drag on the spacebar to move the cursor. Hold delete to erase repeatedly. Hold supported letters for accented forms."))
         }

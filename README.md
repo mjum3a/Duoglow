@@ -1,4 +1,6 @@
-# DuoGlow v2 — original personal iOS keyboard
+# DuoGlow v2.1 — original personal iOS keyboard
+
+Version 2.1: offline Unicode 17 emoji catalog with standard groups, Arabic/English search, recent items and long-press skin tone choices. Includes original AI-generated Kaneki artwork and optional custom background copied from Photos with adjustable image/key opacity. Adds Arabic marks, punctuation, Western/Eastern digits and Gulf Arabic prefix completions. Independent left and right thumb banks, separate spacebars and independent width controls under the Split tab. Both banks remain anchored to the outside edges.
 
 Version 2: builds with iOS 27.3 SDK for native Duo resizing. Adds live proportional previews in keyboard settings, full-width default, optional split, 10 themes, clipboard panel (manual access only), word suggestions using system spell-check dictionaries, emoji picker and spacebar cursor drag. Physical-device behavior remains to be verified.
 
@@ -35,3 +37,6 @@ Open DuoGlow once, go to Settings > General > Keyboard > Keyboards > Add New Key
 
 ## Developer notes
 XcodeGen generates the app + keyboard-extension targets from project.yml. The workflow builds for iphoneos (arm64), not a simulator, embeds the extension, checks its extension identifier and both Mach-O architectures, then creates a ZIP-format IPA with the standard Payload folder. The output is intentionally unsigned. Signing and actual fold/unfold behavior need testing on the user's device.
+
+
+Emoji data sources: Unicode Emoji 17.0 (https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt) and CLDR annotations (https://github.com/unicode-org/cldr), supplied under the Unicode License. The build transforms the data into the bundled EmojiCatalog.json. Apple emoji glyphs are rendered by iOS; no Apple emoji image files are copied, and Apple-exclusive Memoji and stickers are not included. Kaneki.jpg is original generated fan art, not a screenshot.

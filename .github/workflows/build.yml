@@ -18,6 +18,18 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version | grep "^27\.3"
       - name: Install project generator
         run: brew install xcodegen
+      - name: Generate offline emoji catalog from Unicode and CLDR
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/duoglow-emoji
+          curl -fLsS --retry 2 https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt -o /tmp/duoglow-emoji/emoji-test.txt
+          for lang in en ar; do
+            for source in annotations annotationsDerived; do
+              curl -fLsS --retry 2 "https://raw.githubusercontent.com/unicode-org/cldr/release-48/common/$source/$lang.xml" -o "/tmp/duoglow-emoji/$source-$lang.xml" || curl -fLsS --retry 2 "https://raw.githubusercontent.com/unicode-org/cldr/main/common/$source/$lang.xml" -o "/tmp/duoglow-emoji/$source-$lang.xml"
+            done
+          done
+          python3 scripts/make_emoji_catalog.py /tmp/duoglow-emoji/emoji-test.txt Keyboard/EmojiCatalog.json --annotations /tmp/duoglow-emoji/*.xml
+          curl -fLsS --retry 2 https://www.unicode.org/license.txt -o Keyboard/Unicode-License.txt
       - name: Generate project
         run: xcodegen generate
       - name: Build iPhone app and keyboard extension
@@ -31,6 +43,8 @@ jobs:
           test -f "$app/DuoGlow"
           extension="$app/PlugIns/DuoGlowKeyboard.appex"
           test -f "$extension/DuoGlowKeyboard"
+          test -f "$extension/EmojiCatalog.json"
+          test -f "$extension/Kaneki.jpg"
           /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$extension/Info.plist" | grep -x 'com.apple.keyboard-service'
           /usr/bin/lipo -archs "$app/DuoGlow" | grep arm64
           /usr/bin/lipo -archs "$extension/DuoGlowKeyboard" | grep arm64
