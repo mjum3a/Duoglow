@@ -316,7 +316,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         ])
         let toolbar = UIStackView(); toolbar.axis = .horizontal; toolbar.spacing = 5; toolbar.alignment = .fill
         toolbar.heightAnchor.constraint(equalToConstant: preview ? 23 : 38).isActive = true
-        var toolbarItems=[("emoji","face.smiling","Emoji"),("clipboard","clipboard","Clips"),("settings","gearshape","Settings")]
+        var toolbarItems=[("clipboard","clipboard","Clips"),("settings","gearshape","Settings")]
         if arabic { toolbarItems.append(("marks","textformat","Marks")) }
         for (id, symbol, title) in toolbarItems {
             let b = toolButton(symbol, label:title) { [weak self] in self?.press(id) }
@@ -361,7 +361,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
         let bottom: [(String,String,Double)] = [
             ("page", preview || page == .letters ? "123" : (arabic ? "أبج" : "ABC"),1.35),
-            ("globe","",0.9),("lang",arabic ? "EN" : "عربي",1.12),
+            ("globe","",0.9),("emoji","",0.9),("lang",arabic ? "EN" : "عربي",1.12),
             ("space",arabic ? "العربية" : "English",p.space),("period",arabic ? "،" : ".",0.78),("return","",1.5)
         ]
         keyboard.addArrangedSubview(makeRow(bottom, split: false, preview: preview))
@@ -404,7 +404,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             right.addArrangedSubview(makeRow(r,split:false,preview:preview,leftPadding:rPad,rightPadding:rPad))
         }
         let leftBottom:[(String,String,Double)]=[
-            ("page",preview || page == .letters ? "123":(arabic ? "أبج":"ABC"),1.1),("globe","",0.9),
+            ("page",preview || page == .letters ? "123":(arabic ? "أبج":"ABC"),1.1),("globe","",0.9),("emoji","",0.9),
             ("lang",arabic ? "EN":"عربي",1.0),("space","",leftSpace)
         ]
         let rightBottom:[(String,String,Double)]=[
@@ -440,8 +440,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func makeKey(id: String, label: String, preview: Bool = false) -> UIButton {
         let btn = DuoKey(type: .custom); btn.accessibilityIdentifier = id; btn.touchSlop=CGFloat(profile.gap)/2
-        let symbols = ["globe":"globe","delete":"delete.left","return":"return","shift": (shifted || caps ? "shift.fill" : "shift")]
-        let special = ["page","globe","lang","return","shift","delete"].contains(id)
+        let symbols = ["globe":"globe","emoji":"face.smiling","delete":"delete.left","return":"return","shift": (shifted || caps ? "shift.fill" : "shift")]
+        let special = ["page","globe","emoji","lang","return","shift","delete"].contains(id)
         let iconAllowed = id != "shift" || page == .letters || preview
         let returnLabel: String? = {
             guard id == "return",!preview else{return nil}
@@ -462,7 +462,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let displayed = (!arabic && (page == .letters || preview) && (shifted || caps) && id.count == 1) ? label.uppercased() : label
             btn.setTitle(displayed, for: .normal)
         }
-        btn.accessibilityLabel = ["globe":"Next keyboard","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","lang":"Switch language","page":"Numbers or letters"][id] ?? label
+        btn.accessibilityLabel = ["globe":"Next keyboard","emoji":"Emoji keyboard","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","lang":"Switch language","page":"Numbers or letters"][id] ?? label
         btn.setTitleColor(ink, for: .normal)
         let size = CGFloat(profile.font) * (preview ? 0.66 : 1)
         btn.titleLabel?.font = .systemFont(ofSize: size * (special || id == "space" ? 0.72 : 1), weight: .regular)
