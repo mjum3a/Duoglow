@@ -160,6 +160,27 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var lastSuggestionWord:String?
     private var lastSpaceTime:TimeInterval = 0
     private var spaceDragX:CGFloat=0
+    private var spaceDragY:CGFloat=0
+    private var trackpadActive=false
+    private var trackpadOverlay:UIView?
+    private var shiftDragActive=false
+    private var shiftDragPrevious=false
+    private var shiftDragTarget:UIButton?
+    private var shortcuts:[String:String]=[:]
+    private var suggestedCorrection:(word:String,replacement:String)?
+    private var correctionUndo:(original:String,replacement:String,prefix:String,document:UUID)?
+    private var lastInputType:UIKeyboardType?
+    private var autoCorrect:Bool {get{prefs.bool(forKey:"autoCorrectV234")} set{prefs.set(newValue,forKey:"autoCorrectV234")}}
+    private var textReplacement:Bool {get{prefs.object(forKey:"textReplacementV234") as? Bool ?? true} set{prefs.set(newValue,forKey:"textReplacementV234")}}
+    private var smartPunctuation:Bool {get{prefs.object(forKey:"smartPunctuationV234") as? Bool ?? true} set{prefs.set(newValue,forKey:"smartPunctuationV234")}}
+    private var oneHand:Int {get{min(2,max(0,Int(bounded(splitValue("oneHand",fallback:0),0,2,0))))} set{setSplitValue("oneHand",Double(newValue))}}
+    private var inputType:UIKeyboardType {textDocumentProxy.keyboardType ?? .default}
+    private var plainTextField:Bool {
+        switch inputType {
+        case .asciiCapable,.emailAddress,.URL,.webSearch,.numberPad,.decimalPad,.phonePad,.asciiCapableNumberPad: return false
+        default:return true
+        }
+    }
     private var previewUpdate:DispatchWorkItem?
     private var persistUpdate:DispatchWorkItem?
     private var autoCaps:Bool {get{prefs.object(forKey:"autoCaps") as? Bool ?? true} set{prefs.set(newValue,forKey:"autoCaps")}}
@@ -368,6 +389,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         keyboardVisible=true
+        requestSupplementaryLexicon { [weak self] lexicon in
+            DispatchQueue.main.async { [weak self] in
+                guard let self=self else{return}
+                var entries:[String:String]=[:]
+                for e in lexicon.entries where !e.userInput.isEmpty && e.userInput != e.documentText && e.userInput.count<=48 && e.documentText.count<=512 {
+                    entries[e.userInput]=e.documentText
+                }
+                self.shortcuts=entries
+            }
+        }
+        if lastInputType != inputType && panel == .typing && !settingsOpen {
+            lastInputType=inputType;page=defaultPage(for:inputType);needsRebuildOnAppear=true
+        }
         if arabic != registeredArabic {arabic=registeredArabic;page = .letters;panel = .typing;needsRebuildOnAppear=true}
         switchingSystemKeyboard=false;handoffRecovery?.cancel();handoffRecovery=nil
         if needsRebuildOnAppear {needsRebuildOnAppear=false;primaryLanguage=arabic ? "ar":"en-US";rebuild()}
@@ -376,6 +410,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         keyboardVisible=false
+        endTrackpad();endShiftDrag(commit:false);correctionUndo=nil
         nativeMenuActive=false;nativeMenuRecovery?.cancel();nativeMenuRecovery=nil;closeKeyPopup();clearSwipe()
         handoffRecovery?.cancel();handoffRecovery=nil
         switchingSystemKeyboard=false
@@ -448,14 +483,26 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         inputView?.invalidateIntrinsicContentSize()
     }
     private var splitActive:Bool {isWide && (profile.mode == 0 || profile.mode == 2)}
+    private var handLayout:Int {splitActive ? 0:oneHand}
+    private func defaultPage(for type:UIKeyboardType)->Page {
+        switch type {
+        case .numberPad,.decimalPad,.phonePad,.asciiCapableNumberPad,.numbersAndPunctuation:return .numbers
+        default:return .letters
+        }
+    }
     private var toolbarHeight:CGFloat {landscape ? 30 : 34}
     private func pinRoot(_ root:UIStackView,to holder:UIView) {
-        // Use physical edges rather than safe-area or readable-content layout guides.
+        let hand=handLayout
+        let width=hand==0 ? widthPercent/100:min(0.78,widthPercent/100)
+        let anchor:NSLayoutConstraint
+        switch hand {
+        case 1:anchor=root.leftAnchor.constraint(equalTo:holder.leftAnchor,constant:CGFloat(profile.horizontalInset))
+        case 2:anchor=root.rightAnchor.constraint(equalTo:holder.rightAnchor,constant:-CGFloat(profile.horizontalInset))
+        default:anchor=root.centerXAnchor.constraint(equalTo:holder.centerXAnchor)
+        }
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo:holder.topAnchor),
-            root.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
-            root.centerXAnchor.constraint(equalTo:holder.centerXAnchor),
-            root.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(widthPercent/100),constant:-CGFloat(profile.horizontalInset*2))
+            root.topAnchor.constraint(equalTo:holder.topAnchor),root.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
+            anchor,root.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(width),constant:-CGFloat(profile.horizontalInset*2))
         ])
     }
     private func updateCase() {
@@ -494,7 +541,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         guard isViewLoaded,!rebuilding else{return}
         rebuilding=true
         defer{rebuilding=false}
-        cancelInputWork()
+        endTrackpad();endShiftDrag(commit:false);cancelInputWork()
         stopRGB();closeAlternates();closeKeyPopup();clearSwipe();swipeKeys.removeAll();resizeKeys.removeAll();resizeCanvas=nil;draggingKey=false;previewUpdate?.cancel(); previewUpdate=nil
         if let grid=emojiGrid {grid.delegate=nil;grid.dataSource=nil;emojiGrid=nil}
         emojiTabs.removeAll()
@@ -521,6 +568,14 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let root = UIStackView(); root.axis = .vertical; root.spacing = CGFloat(p.gap); root.distribution = .fill
         root.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(root)
         pinRoot(root,to:holder)
+        if !preview && handLayout != 0 {
+            let expand=toolButton(handLayout==1 ? "chevron.right":"chevron.left",label:"Restore full width"){[weak self] in
+                self?.oneHand=0;self?.rebuild()
+            }
+            expand.translatesAutoresizingMaskIntoConstraints=false;holder.addSubview(expand)
+            NSLayoutConstraint.activate([expand.centerYAnchor.constraint(equalTo:holder.centerYAnchor),expand.widthAnchor.constraint(equalToConstant:34),expand.heightAnchor.constraint(equalToConstant:52),
+                handLayout==1 ? expand.rightAnchor.constraint(equalTo:holder.rightAnchor,constant:-5):expand.leftAnchor.constraint(equalTo:holder.leftAnchor,constant:5)])
+        }
         if !preview {
         let toolbar = UIStackView(); toolbar.axis = .horizontal; toolbar.spacing = 5; toolbar.alignment = .fill
         toolbar.heightAnchor.constraint(equalToConstant: preview ? 23 : toolbarHeight).isActive = true
@@ -541,7 +596,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let suggestionStack=UIStackView(); suggestionStack.axis = .horizontal; suggestionStack.distribution = .fillEqually; suggestionStack.spacing=2
         let samples = arabic ? ["مرحبا","كيف","شكراً"] : ["the","you","and"]
         for sample in samples {
-            let b = UIButton(type:.system); b.setTitle(preview ? sample : "",for:.normal); b.setTitleColor(ink,for:.normal)
+            let b = UIButton(type:.system); b.setTitle(suggestionsEnabled ? sample:"",for:.normal); b.setTitleColor(ink,for:.normal)
             b.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
             b.titleLabel?.font = .systemFont(ofSize:preview ? 12 : 15,weight:.medium)
             b.titleLabel?.adjustsFontSizeToFitWidth=true;b.titleLabel?.numberOfLines=1;b.titleLabel?.lineBreakMode = .byTruncatingTail
@@ -589,9 +644,13 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func bottomSideKeys(preview:Bool) -> ([KeyEntry],[KeyEntry]) {
         let left:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview)]
         let punctuation:KeyEntry=arabic ? ("marks","◌َ",0.9):("period",".",0.9)
-        let right:[KeyEntry]=[punctuation,("comma",arabic ? "،":",",1.1),("return","",1.45)]
+        let second:KeyEntry
+        if !preview && page == .letters && inputType == .emailAddress {second=("@","@",1.1)}
+        else if !preview && page == .letters && inputType == .URL {second=("/","/",1.1)}
+        else {second=("comma",arabic ? "،":",",1.1)}
+        let right:[KeyEntry]=[punctuation,second,("return","",1.45)]
         func weighted(_ list:[KeyEntry])->[KeyEntry] {
-            list.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? 1)*entry.2)}
+            list.map{entry in (entry.0,entry.1,(profile.keyWidths[entry.0] ?? ((entry.0=="@" || entry.0=="/") ? profile.keyWidths["comma"] : nil) ?? 1)*entry.2)}
         }
         return (weighted(left),weighted(right))
     }
@@ -753,6 +812,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdDelete(_:)))
             hold.minimumPressDuration = 0.4; btn.addGestureRecognizer(hold)
         }
+        if !preview && id == "shift" && !arabic && page == .letters {
+            let drag=UIPanGestureRecognizer(target:self,action:#selector(dragShift(_:)));drag.maximumNumberOfTouches=1;btn.addGestureRecognizer(drag)
+        }
         if !preview && id == "space" {
             let hold = UILongPressGestureRecognizer(target:self,action:#selector(spacePan(_:)));hold.minimumPressDuration=0.28;hold.allowableMovement=10;btn.addGestureRecognizer(hold)
         }
@@ -771,11 +833,11 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         rgbKeys.append(btn); return btn
     }
     private var alternates: [String:[String]] {
-        ["ا":["أ","إ","آ","ٱ","ٰ"],"ء":["ء","ئ","ؤ","أ","إ"],"ى":["ى","ي","ئ"],"ة":["ة","ه"],"ي":["ى","ئ"],"ه":["ة"],"و":["ؤ"],"ل":["لا","لأ","لإ","لآ"],"د":["ذ"],"ت":["ة"],"ر":["ز"],"س":["ش"],"ص":["ض"],"ط":["ظ"],"ح":["ج","خ"],"ع":["غ"],"a":["á","à","â","ä","æ"],"e":["é","è","ê","ë"],"i":["í","ì","î","ï"],"o":["ó","ò","ô","ö"],"u":["ú","ù","û","ü"],"n":["ñ"],"c":["ç"]]
+        ["period":[".","…","·","。"],"comma":[",",";","?",":"],"ا":["أ","إ","آ","ٱ","ٰ"],"ء":["ء","ئ","ؤ","أ","إ"],"ى":["ى","ي","ئ"],"ة":["ة","ه"],"ي":["ى","ئ"],"ه":["ة"],"و":["ؤ"],"ل":["لا","لأ","لإ","لآ"],"د":["ذ"],"ت":["ة"],"ر":["ز"],"س":["ش"],"ص":["ض"],"ط":["ظ"],"ح":["ج","خ"],"ع":["غ"],"a":["á","à","â","ä","æ"],"e":["é","è","ê","ë"],"i":["í","ì","î","ï"],"o":["ó","ò","ô","ö"],"u":["ú","ù","û","ü"],"n":["ñ"],"c":["ç"]]
     }
     // Use UIKit’s own input-mode selector, not a second in-keyboard menu.
     @objc private func nativeGlobe(_ sender:UIButton,event:UIEvent) {
-        guard keyboardVisible,!switchingSystemKeyboard else{return}
+        guard keyboardVisible,!trackpadActive,!switchingSystemKeyboard else{return}
         if !nativeMenuActive {nativeMenuActive=true;cancelInputWork();stopRGB();closeKeyPopup()}
         handleInputModeList(from:sender,with:event)
         let touches=event.allTouches ?? []
@@ -796,7 +858,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         popupKey=nil
     }
     private func showKeyPopup(_ key:UIButton) {
-        guard popupEnabled,keyboardVisible,!settingsOpen,!nativeMenuActive,swipeTrail==nil,
+        guard popupEnabled,keyboardVisible,!trackpadActive,!settingsOpen,!nativeMenuActive,swipeTrail==nil,
               let title=key.currentTitle,!title.isEmpty else{return}
         popupRemoval?.cancel();popupRemoval=nil
         let frame=key.convert(key.bounds,to:surface)
@@ -839,7 +901,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool {
         if gestureRecognizer === swipePan {
-            guard swipeEnabled,keyboardVisible,!settingsOpen,panel == .typing,page == .letters,!switchingSystemKeyboard,!nativeMenuActive else{return false}
+            guard swipeEnabled,keyboardVisible,!trackpadActive,!shiftDragActive,!settingsOpen,panel == .typing,page == .letters,!switchingSystemKeyboard,!nativeMenuActive else{return false}
             guard let key=touch.view as? DuoKey,swipeKeys.contains(where:{$0===key}) else{return false}
             return true
         }
@@ -861,7 +923,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         CATransaction.begin();CATransaction.setDisableActions(true);swipeTrail?.path=path.cgPath;CATransaction.commit()
     }
     @objc private func trackSwipe(_ g:DuoSwipeGesture) {
-        guard keyboardVisible,!settingsOpen,!switchingSystemKeyboard else{clearSwipe();return}
+        guard keyboardVisible,!trackpadActive,!shiftDragActive,!settingsOpen,!switchingSystemKeyboard else{clearSwipe();return}
         switch g.state {
         case .began:
             closeKeyPopup();closeAlternates();cancelInputWork();clearSwipe()
@@ -1004,18 +1066,84 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         if shifted && !caps {shifted=false;manuallyShifted=false;updateCase()}
         scheduleSuggestions()
     }
-    @objc private func spacePan(_ g: UILongPressGestureRecognizer) {
-        guard keyboardVisible,!switchingSystemKeyboard,!settingsOpen else{return}
-        let x=g.location(in:surface).x
-        if g.state == .began {spaceDragX=x}
-        if g.state == .changed {
-            let n=Int((x-spaceDragX)/14)
-            if n != 0 {textDocumentProxy.adjustTextPosition(byCharacterOffset:n);spaceDragX += CGFloat(n)*14}
+    private func beginTrackpad(at p:CGPoint) {
+        guard !trackpadActive else{return}
+        trackpadActive=true;spaceDragX=p.x;spaceDragY=p.y;correctionUndo=nil
+        closeKeyPopup();closeAlternates();clearSwipe();cancelInputWork();stopRGB()
+        let overlay=UIView(frame:surface.bounds);overlay.autoresizingMask=[.flexibleWidth,.flexibleHeight]
+        overlay.isUserInteractionEnabled=true;overlay.backgroundColor=hex(palette.bg).withAlphaComponent(0.19)
+        for key in rgbKeys {key.titleLabel?.alpha=0;key.imageView?.alpha=0}
+        let cue=UILabel();cue.translatesAutoresizingMaskIntoConstraints=false;cue.text=arabic ? "حرّك المؤشر" : "Slide to move cursor"
+        cue.textColor=ink;cue.textAlignment = .center;cue.font = .systemFont(ofSize:16,weight:.medium)
+        overlay.addSubview(cue)
+        NSLayoutConstraint.activate([cue.centerXAnchor.constraint(equalTo:overlay.centerXAnchor),cue.topAnchor.constraint(equalTo:overlay.topAnchor,constant:5)])
+        surface.addSubview(overlay);trackpadOverlay=overlay
+        if haptic {feedback.impactOccurred();feedback.prepare()}
+        if !UIAccessibility.isReduceMotionEnabled {overlay.alpha=0;UIView.animate(withDuration:0.09){overlay.alpha=1}}
+    }
+    private func endTrackpad() {
+        guard trackpadActive || trackpadOverlay != nil else{return}
+        trackpadActive=false
+        for key in rgbKeys {key.titleLabel?.alpha=1;key.imageView?.alpha=1}
+        trackpadOverlay?.layer.removeAllAnimations();trackpadOverlay?.removeFromSuperview();trackpadOverlay=nil
+        if keyboardVisible && !rebuilding {startRGB();scheduleSuggestions()}
+    }
+    private func moveExplicitLine(_ direction:Int) {
+        guard let before=textDocumentProxy.documentContextBeforeInput,let after=textDocumentProxy.documentContextAfterInput else{return}
+        let lhs=before.components(separatedBy:"\n"),rhs=after.components(separatedBy:"\n")
+        let column=lhs.last?.count ?? 0
+        if direction<0,lhs.count>=2 {
+            let previous=lhs[lhs.count-2].count
+            textDocumentProxy.adjustTextPosition(byCharacterOffset:-(column+1+previous-min(column,previous)))
+        } else if direction>0,rhs.count>=2 {
+            textDocumentProxy.adjustTextPosition(byCharacterOffset:rhs[0].count+1+min(column,rhs[1].count))
         }
     }
+    @objc private func spacePan(_ g: UILongPressGestureRecognizer) {
+        guard keyboardVisible,!switchingSystemKeyboard,!settingsOpen else{endTrackpad();return}
+        let point=g.location(in:surface)
+        switch g.state {
+        case .began:beginTrackpad(at:point)
+        case .changed:
+            guard trackpadActive else{return}
+            let dx=point.x-spaceDragX,dy=point.y-spaceDragY
+            if abs(dy)>24 && abs(dy)>abs(dx)*1.3 {
+                moveExplicitLine(dy>0 ? 1:-1);spaceDragY=point.y;spaceDragX=point.x
+            } else {
+                let n=Int(dx/10)
+                if n != 0 {textDocumentProxy.adjustTextPosition(byCharacterOffset:arabic ? -n:n);spaceDragX += CGFloat(n)*10;spaceDragY=point.y}
+            }
+        case .ended,.cancelled,.failed:endTrackpad()
+        default:break
+        }
+    }
+    @objc private func dragShift(_ g:UIPanGestureRecognizer) {
+        guard keyboardVisible,!settingsOpen,!trackpadActive,!arabic,page == .letters else{endShiftDrag(commit:false);return}
+        switch g.state {
+        case .began:
+            shiftDragActive=true;shiftDragPrevious=shifted;shifted=true
+            clearSwipe();closeAlternates();updateCase()
+        case .changed:break
+        case .ended:
+            shiftDragTarget=swipeKeys.first{$0.convert($0.bounds,to:surface).contains(g.location(in:surface))}
+            endShiftDrag(commit:true);return
+        case .cancelled,.failed:endShiftDrag(commit:false);return
+        default:return
+        }
+        let target=swipeKeys.first{$0.convert($0.bounds,to:surface).contains(g.location(in:surface))}
+        if target !== shiftDragTarget {shiftDragTarget=target;if let target=target {showKeyPopup(target)}else{closeKeyPopup()}}
+    }
+    private func endShiftDrag(commit:Bool) {
+        guard shiftDragActive else{return}
+        let id=shiftDragTarget?.accessibilityIdentifier
+        shiftDragActive=false;shiftDragTarget=nil;closeKeyPopup()
+        shifted=caps || (commit && id != nil ? false:shiftDragPrevious);updateCase()
+        if commit,let id=id {textDocumentProxy.insertText(id.uppercased());manuallyShifted=false;correctionUndo=nil;scheduleSuggestions()}
+    }
     @objc private func holdDelete(_ recognizer: UILongPressGestureRecognizer) {
+        if trackpadActive || shiftDragActive {return}
         if recognizer.state == .began {
-            textDocumentProxy.deleteBackward()
+            correctionUndo=nil;textDocumentProxy.deleteBackward()
             deleteTimer?.invalidate()
             deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.11, repeats: true) { [weak self] _ in guard let self=self,self.keyboardVisible,!self.rebuilding else{return};self.textDocumentProxy.deleteBackward();self.scheduleSuggestions() }
         } else if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
@@ -1023,22 +1151,23 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
     }
     private func press(_ id: String) {
-        guard keyboardVisible,!rebuilding,!insertingText,!switchingSystemKeyboard,!nativeMenuActive else{return}
+        guard keyboardVisible,!trackpadActive,!shiftDragActive,!rebuilding,!insertingText,!switchingSystemKeyboard,!nativeMenuActive else{return}
         insertingText=true
         defer{insertingText=false}
         caseRefresh?.cancel();caseRefresh=nil
         closeAlternates()
+        if id != "delete" {correctionUndo=nil}
         if haptic { feedback.impactOccurred(); feedback.prepare() }
         let now=ProcessInfo.processInfo.systemUptime
         if id != "space" {lastSpaceTime=0}; if id != "shift" {lastShift=nil}
         switch id {
-        case "delete": textDocumentProxy.deleteBackward(); updateAutomaticCase()
+        case "delete": if !undoLastCorrection(){textDocumentProxy.deleteBackward()}; updateAutomaticCase()
         case "space":
             if doubleSpacePeriod, now-lastSpaceTime<0.45, let before=textDocumentProxy.documentContextBeforeInput,before.hasSuffix(" "),before.dropLast().last?.isLetter == true {
                 textDocumentProxy.deleteBackward();textDocumentProxy.insertText(". ");lastSpaceTime=0
-            } else {textDocumentProxy.insertText(" ");lastSpaceTime=now}
+            } else {insertBoundary(" ");lastSpaceTime=now}
             manuallyShifted=false;updateAutomaticCase()
-        case "return": textDocumentProxy.insertText("\n");manuallyShifted=false;updateAutomaticCase()
+        case "return": insertBoundary("\n");manuallyShifted=false;updateAutomaticCase()
         case "period": textDocumentProxy.insertText(arabic ? "،" : ".")
         case "globe": requestSystemKeyboard();return
         case "comma": textDocumentProxy.insertText(arabic ? "،":",")
@@ -1060,12 +1189,78 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             if page == .letters {updateCase()} else {rebuild()}
         default:
             let consumeShift=shifted && !caps
-            textDocumentProxy.insertText(!arabic && page == .letters && (caps || shifted) ? id.uppercased() : id)
+            let value = !arabic && page == .letters && (caps || shifted) ? id.uppercased() : id
+            insertSmartCharacter(value)
             if consumeShift { shifted = false; manuallyShifted=false; updateCase() }
         }
         scheduleSuggestions()
     }
 
+    // Corrections are conservative and optional. Match only completed tokens and
+    // never rewrite URL, email, numeric, or selected text.
+    private func commonCorrection(_ word:String)->String? {
+        guard !arabic else{return nil}
+        let common=["teh":"the","adn":"and","hte":"the","taht":"that","thier":"their","recieve":"receive","recieved":"received","becuase":"because","wierd":"weird","dont":"don't","cant":"can't","wont":"won't","didnt":"didn't","doesnt":"doesn't","im":"I'm","ive":"I've","youre":"you're"]
+        guard let replacement=common[word.lowercased()] else{return nil}
+        if word==word.uppercased() && word.count>1 {return replacement.uppercased()}
+        if word.first?.isUppercase==true {return replacement.prefix(1).uppercased()+String(replacement.dropFirst())}
+        return replacement
+    }
+    private func insertBoundary(_ boundary:String) {
+        guard plainTextField, textDocumentProxy.selectedText?.isEmpty != false,
+              let before=textDocumentProxy.documentContextBeforeInput,
+              let last=before.last,!last.isWhitespace,
+              let token=before.split(whereSeparator:{$0.isWhitespace}).last.map(String.init) else {
+            textDocumentProxy.insertText(boundary);return
+        }
+        let replacement:String?
+        if textReplacement,let shortcut=shortcuts[token] {replacement=shortcut}
+        else if autoCorrect,textDocumentProxy.autocorrectionType != .no,token.count<=24,token.allSatisfy({$0.isLetter}) {
+            replacement=commonCorrection(token) ?? (suggestedCorrection?.word==token ? suggestedCorrection?.replacement:nil)
+        } else {replacement=nil}
+        guard let result=replacement,result != token else{textDocumentProxy.insertText(boundary);return}
+        let prefix=String(before.dropLast(token.count).suffix(24))
+        for _ in token {textDocumentProxy.deleteBackward()}
+        textDocumentProxy.insertText(result+boundary)
+        correctionUndo=(token,result+boundary,prefix,textDocumentProxy.documentIdentifier)
+        suggestedCorrection=nil
+    }
+    private func undoLastCorrection()->Bool {
+        guard let correction=correctionUndo else{return false}
+        correctionUndo=nil
+        guard correction.document==textDocumentProxy.documentIdentifier,
+              textDocumentProxy.selectedText?.isEmpty != false,
+              let before=textDocumentProxy.documentContextBeforeInput,
+              before.hasSuffix(correction.prefix+correction.replacement) else{return false}
+        for _ in correction.replacement {textDocumentProxy.deleteBackward()}
+        textDocumentProxy.insertText(correction.original)
+        return true
+    }
+    private func insertSmartCharacter(_ value:String) {
+        guard smartPunctuation,plainTextField,!arabic else{textDocumentProxy.insertText(value);return}
+        let last=textDocumentProxy.documentContextBeforeInput?.last
+        if textDocumentProxy.smartQuotesType != .no && (value=="\"" || value=="'") {
+            let open=last==nil || last?.isWhitespace==true || last.map{"([{—".contains($0)}==true
+            textDocumentProxy.insertText(value=="\"" ? (open ? "“":"”") : (open ? "‘":"’"))
+        } else if value=="-",last=="-",textDocumentProxy.smartDashesType != .no {
+            textDocumentProxy.deleteBackward();textDocumentProxy.insertText("—")
+        } else {textDocumentProxy.insertText(value)}
+    }
+    private func simpleTypo(_ a:String,_ b:String)->Bool {
+        let x=Array(a.lowercased()),y=Array(b.lowercased())
+        guard x.count>=4,abs(x.count-y.count)<=1 else{return false}
+        if x.count==y.count {
+            let changes=x.indices.filter{x[$0] != y[$0]}
+            return changes.count==1 || (changes.count==2 && changes[1]==changes[0]+1 && x[changes[0]]==y[changes[1]] && x[changes[1]]==y[changes[0]])
+        }
+        let short=x.count<y.count ? x:y,long=x.count<y.count ? y:x
+        var i=0,j=0,skipped=false
+        while i<short.count && j<long.count {
+            if short[i]==long[j] {i+=1;j+=1}
+            else {if skipped{return false};skipped=true;j+=1}
+        }
+        return i==short.count
+    }
     private func stopRGB() { timer?.invalidate(); timer = nil }
     private func startRGB() {
         stopRGB()
@@ -1093,7 +1288,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
-        guard keyboardVisible,!insertingText,!rebuilding,!switchingSystemKeyboard,!nativeMenuActive,panel == .typing,!settingsOpen else{return}
+        if keyboardVisible,!settingsOpen,!trackpadActive,panel == .typing,!rebuilding,lastInputType != inputType {
+            lastInputType=inputType;page=defaultPage(for:inputType);correctionUndo=nil;queueLayoutRefresh();return
+        }
+        guard keyboardVisible,!trackpadActive,!shiftDragActive,!insertingText,!rebuilding,!switchingSystemKeyboard,!nativeMenuActive,panel == .typing,!settingsOpen else{return}
         caseRefresh?.cancel()
         let work=DispatchWorkItem{[weak self] in
             guard let self=self,self.keyboardVisible,!self.insertingText,!self.rebuilding,!self.switchingSystemKeyboard,!self.nativeMenuActive else{return}
@@ -1104,12 +1302,13 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func scheduleSuggestions() {
         suggestionTimer?.invalidate()
-        guard keyboardVisible,suggestionsEnabled,!switchingSystemKeyboard,!nativeMenuActive,!settingsOpen,panel == .typing else{return}
+        guard keyboardVisible,!trackpadActive,!shiftDragActive,(suggestionsEnabled || autoCorrect),!switchingSystemKeyboard,!nativeMenuActive,!settingsOpen,panel == .typing else{return}
         suggestionTimer=Timer.scheduledTimer(withTimeInterval:0.45,repeats:false){ [weak self] _ in self?.refreshSuggestions() }
     }
     private func refreshSuggestions() {
         guard keyboardVisible,!rebuilding,!switchingSystemKeyboard,!nativeMenuActive,panel == .typing,!settingsOpen else{return}
         let prior=textDocumentProxy.documentContextBeforeInput ?? "";let word=activeWord(prior); guard word != lastSuggestionWord else{return};lastSuggestionWord=word
+        suggestedCorrection=nil
         var words=arabic ? ["أنا","إن شاء الله","شكراً"] : ["I","the","you"]
         let supported=UITextChecker.availableLanguages
         let language = supported.first{ $0.lowercased().hasPrefix(arabic ? "ar" : "en") }
@@ -1119,17 +1318,30 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             if let lang=language, word.count>=2, word.count<=24 {
                 if checker==nil {checker=UITextChecker()}
                 options=Array((checker?.completions(forPartialWordRange:range,in:word,language:lang) ?? []).prefix(12))
+                if !arabic && plainTextField {
+                    let miss=checker?.rangeOfMisspelledWord(in:word,range:range,startingAt:0,wrap:false,language:lang)
+                    let guess:String?
+                    if let miss=miss,miss.location != NSNotFound {
+                        guess=checker?.guesses(forWordRange:miss,in:word,language:lang)?.first
+                    } else {guess=nil}
+                    if let correction=commonCorrection(word) ?? guess,correction != word {
+                        options.insert(correction,at:0)
+                        if commonCorrection(word) != nil || simpleTypo(word,correction) {suggestedCorrection=(word,correction)}
+                    }
+                }
             }
             if arabic {
                 let common=["مرحبا","السلام","عليكم","وعليكم","هلا","شلونك","شلون","شخبارك","الحمدلله","الحمد","تمام","زين","أخبار","شكرا","شكراً","العفو","حياك","الله","إن شاء الله","ما شاء الله","إن شاء","صباح","مساء","الخير","النور","تصبح","بخير","ممكن","أكيد","اي","إي","نعم","لا","مو","ليش","شنو","وين","متى","ابي","أبي","أبغي","ابغي","عادي","وايد","واجد","خلاص","الحين","باجر","أمس","اليوم","توني","عندي","عندك","جديد","جميل","ممتاز","مشكور","مشكورة","يعطيك","العافية","الله يعافيك","مع السلامة","أحبك","أحب","أقدر","أعتقد","آسف","آسفة","لو سمحت","مبروك","تفضل","تفضلي","أنا","أنت","انتي","انت","كيف","ليش","هذي","هذا","هاذي","هاذا","هناك","هني","هنا","إلى","على","مع","عشان","لأن","لكن","يعني","صدق","والله","حلو","حلوة","حبيبي","حبيبتي","بالتوفيق","البحرين","رفاع","الرفاع","المحرق","المنامة"]
                 options += common.filter{$0.hasPrefix(word) && $0 != word}
             }
+            if textReplacement,let shortcut=shortcuts[word] {options.insert(shortcut,at:0)}
             var seen=Set<String>(); words=Array(([word]+options).filter{seen.insert($0).inserted}.prefix(3))
         }
-        for (i,b) in suggestions.enumerated(){ b.setTitle(i<words.count ? words[i] : "",for:.normal) }
+        for (i,b) in suggestions.enumerated(){ b.setTitle(suggestionsEnabled && i<words.count ? words[i] : "",for:.normal) }
     }
     private func acceptSuggestion(_ text:String) {
-        if let end=textDocumentProxy.documentContextBeforeInput?.last, end.isLetter { for _ in activeWord() { textDocumentProxy.deleteBackward() } }
+        correctionUndo=nil
+        if textDocumentProxy.selectedText?.isEmpty != false,let end=textDocumentProxy.documentContextBeforeInput?.last, end.isLetter { for _ in activeWord() { textDocumentProxy.deleteBackward() } }
         textDocumentProxy.insertText(text+" "); scheduleSuggestions()
     }
     private func panelStack(_ title:String) -> UIStackView {
@@ -1374,7 +1586,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func resetDimensions() {
         let defaults=standardProfile
         profile.height=defaults.height;profile.horizontalInset=defaults.horizontalInset
-        profile.mode=defaults.mode;widthPercent=100;leftWidth=94;rightWidth=94
+        profile.mode=defaults.mode;widthPercent=100;leftWidth=94;rightWidth=94;oneHand=0
         if !splitActive && (editorMode == .left || editorMode == .right) {editorMode = .width}
         settingsTab=0;persist();rebuild()
     }
@@ -1384,7 +1596,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         leftSpace=5;rightSpace=5;settingsTab=0;persist();rebuild()
     }
     private func resetGeometry() {
-        profile=standardProfile;widthPercent=100;leftWidth=94;rightWidth=94;leftSpace=5;rightSpace=5
+        profile=standardProfile;widthPercent=100;leftWidth=94;rightWidth=94;leftSpace=5;rightSpace=5;oneHand=0
         editorMode = .height;selectedKey="space";editorKeyLeft=true;editorPage = .letters;settingsTab=0
         persist();rebuild()
     }
@@ -1590,6 +1802,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             content.addArrangedSubview(actionButton("Reset keyboard dimensions"){[weak self] in self?.resetDimensions()})
             content.addArrangedSubview(actionButton("Reset all keys"){[weak self] in self?.resetKeys()})
             content.addArrangedSubview(actionButton("Reset keyboard and keys to standard"){[weak self] in self?.resetGeometry()})
+            segment("One-handed layout",["Left","Full","Right"],oneHand==1 ? 0:(oneHand==2 ? 2:1)){[weak self] index in self?.oneHand=index==0 ? 1:(index==2 ? 2:0)}
+            content.addArrangedSubview(label("One-handed mode applies to full keyboards. Use the arrow to restore full width."))
             slider("Key spacing (pt)",1...10,profile.gap){[weak self] in self?.profile.gap=$0}
             slider("Side margin (pt)",0...18,profile.horizontalInset){[weak self] in self?.profile.horizontalInset=$0}
             slider("Letter size (pt)",14...34,profile.font){[weak self] in self?.profile.font=$0}
@@ -1636,12 +1850,16 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             segment("Key pop-ups",["Off","On"],popupEnabled ? 1:0){[weak self] in self?.popupEnabled=$0==1}
             segment("Globe behavior",["Tap only","Native"],nativeMenuEnabled ? 1:0){[weak self] in self?.nativeMenuEnabled=$0==1}
             content.addArrangedSubview(label("Native is the default. If holding the globe crashes on your iOS version, Tap only cycles the system keyboards without opening the menu."))
+            segment("Auto-correction (English)",["Off","On"],autoCorrect ? 1:0){[weak self] in self?.autoCorrect=$0==1}
+            content.addArrangedSubview(label("Off by default to avoid unwanted changes. Turn on for conservative corrections; Backspace immediately restores the original word."))
+            segment("System text replacements",["Off","On"],textReplacement ? 1:0){[weak self] in self?.textReplacement=$0==1}
+            segment("Smart quotes and dashes",["Off","On"],smartPunctuation ? 1:0){[weak self] in self?.smartPunctuation=$0==1}
             segment("Automatic capital letters",["Off","On"],autoCaps ? 1:0){[weak self] in self?.autoCaps=$0==1}
             segment("Double space for period",["Off","On"],doubleSpacePeriod ? 1:0){[weak self] in self?.doubleSpacePeriod=$0==1}
             segment("Haptics",["Off","On"],haptic ? 1:0){[weak self] in self?.haptic=$0==1;self?.persist()}
             segment("Arabic numbers",["123","١٢٣"],arabicDigits ? 1:0){[weak self] in self?.arabicDigits=$0==1}
             segment("Word suggestions",["Off","On"],suggestionsEnabled ? 1:0){[weak self] in self?.suggestionsEnabled=$0==1;self?.persist()}
-            content.addArrangedSubview(label("Tap the globe for the next enabled keyboard, or hold it for the native iOS keyboard list. Drag the spacebar to move the cursor; hold delete to erase repeatedly. Swipe letters to type words."))
+            content.addArrangedSubview(label("Tap the globe for the next enabled keyboard, or hold it for the native iOS keyboard list. Hold Space, then slide to move the cursor. Drag from Shift to an English letter to type it in uppercase. Use the app’s text-selection handles to select text. Hold Delete to erase repeatedly. Swipe letters to type words."))
         }
     }
 }
