@@ -1,28 +1,68 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 // Immediate visual response without implicit UIButton tint animations.
 private final class DuoKey: UIButton {
     var restingColor: UIColor = .clear
     var downColor: UIColor = .clear
-    var touchSlop: CGFloat = 2
-    override func point(inside point:CGPoint,with event:UIEvent?)->Bool {bounds.insetBy(dx:-touchSlop,dy:-touchSlop).contains(point)}
+    var touchSlop: CGFloat = 1.5
+    override func point(inside point:CGPoint,with event:UIEvent?)->Bool {bounds.insetBy(dx:-touchSlop,dy:0).contains(point)}
     override var isHighlighted: Bool {
         didSet {
             UIView.performWithoutAnimation { backgroundColor = isHighlighted ? downColor : restingColor }
         }
     }
 }
-// Map tiny gaps to the nearest key, never the empty space between split banks.
+// Resolve horizontal gaps deterministically; vertical rows must never overlap.
 private final class DuoKeyRow: UIStackView {
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: 0, dy: -spacing/2).contains(point)
-    }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside:point,with:event) else { return nil }
-        let keys = arrangedSubviews.compactMap { $0 as? DuoKey }.filter { $0.isUserInteractionEnabled }
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01, bounds.contains(point) else { return nil }
+        let keys = arrangedSubviews.compactMap { $0 as? DuoKey }.filter { $0.isUserInteractionEnabled && $0.isEnabled }
         if let key = keys.first(where: { $0.frame.contains(point) }) { return key }
-        return keys.filter { $0.frame.insetBy(dx:-spacing/2,dy:-spacing/2).contains(point) }
+        let gap = min(3, spacing/2)
+        return keys.filter { $0.frame.insetBy(dx:-gap,dy:0).contains(point) }
             .min { abs($0.center.x-point.x) < abs($1.center.x-point.x) }
+    }
+}
+// Unlike a pan recognizer, a swipe only wins after substantial motion into
+// another letter. Two-thumb tapping cancels recognition, not the key taps.
+private final class DuoSwipeGesture: UIGestureRecognizer {
+    var letterAt: ((CGPoint)->String?)?
+    var start = CGPoint.zero
+    var current = CGPoint.zero
+    var startingLetter: String?
+    private var tracked: UITouch?
+    private var startTime: TimeInterval = 0
+    private var travel: CGFloat = 0
+    override func touchesBegan(_ touches:Set<UITouch>, with event:UIEvent) {
+        guard tracked == nil, touches.count == 1, let touch=touches.first, let v=view else {
+            state = state == .possible ? .failed : .cancelled; return
+        }
+        start=touch.location(in:v); current=start; startingLetter=letterAt?(start)
+        guard startingLetter != nil else {state = .failed;return}
+        tracked=touch;startTime=touch.timestamp;travel=0
+    }
+    override func touchesMoved(_ touches:Set<UITouch>, with event:UIEvent) {
+        guard let touch=tracked,touches.contains(touch),let v=view else{return}
+        let next=touch.location(in:v)
+        travel += hypot(next.x-current.x,next.y-current.y);current=next
+        if state == .possible {
+            let distance=hypot(current.x-start.x,current.y-start.y)
+            guard distance >= 23, travel >= 25, touch.timestamp-startTime >= 0.045,
+                  let nextLetter=letterAt?(current),nextLetter != startingLetter else{return}
+            state = .began
+        } else if state == .began || state == .changed {state = .changed}
+    }
+    override func touchesEnded(_ touches:Set<UITouch>, with event:UIEvent) {
+        guard let touch=tracked,touches.contains(touch) else{return}
+        if let v=view {current=touch.location(in:v)}
+        state = state == .began || state == .changed ? .ended : .failed
+    }
+    override func touchesCancelled(_ touches:Set<UITouch>, with event:UIEvent) {
+        state = state == .possible ? .failed : .cancelled
+    }
+    override func reset() {
+        tracked=nil;startingLetter=nil;travel=0;super.reset()
     }
 }
 private final class DuoEmojiCell: UICollectionViewCell {
@@ -85,13 +125,14 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var nativeMenuEnabled:Bool {get{!prefs.bool(forKey:"nativeGlobeTapOnlyV231")} set{prefs.set(!newValue,forKey:"nativeGlobeTapOnlyV231")}}
     private var swipeEnabled:Bool {get{prefs.object(forKey:"swipeTyping") as? Bool ?? true} set{prefs.set(newValue,forKey:"swipeTyping")}}
     private var popupEnabled:Bool {get{prefs.object(forKey:"keyPopups") as? Bool ?? true} set{prefs.set(newValue,forKey:"keyPopups")}}
-    private var swipePan:UIPanGestureRecognizer?
+    private var swipePan:DuoSwipeGesture?
     private var swipeKeys:[UIButton]=[]
     private var swipeLetters:[String]=[]
     private var swipePoints:[CGPoint]=[]
     private var swipeTrail:CAShapeLayer?
     private var lexiconCache:[String:[(String,[Character],Int)]]=[:]
-    private weak var keyPopup:UILabel?
+    private var keyPopup:UILabel?
+    private weak var popupKey:UIButton?
     private var popupRemoval:DispatchWorkItem?
     private enum EditorMode:Int {case height=0,width=1,keys=2,left=3,right=4}
     private var editorMode:EditorMode = .height
@@ -106,8 +147,6 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var resizeInitial:Double=1
     private var dragKeyWidth:CGFloat=44
     private var editorPage:Page = .letters
-    private var pinchStart:CGFloat=1
-    private var pinching=false
     private var switchingSystemKeyboard=false
     private var handoffRecovery:DispatchWorkItem?
     private var needsRebuildOnAppear=false
@@ -120,6 +159,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private let feedback = UIImpactFeedbackGenerator(style:.light)
     private var lastSuggestionWord:String?
     private var lastSpaceTime:TimeInterval = 0
+    private var spaceDragX:CGFloat=0
     private var previewUpdate:DispatchWorkItem?
     private var persistUpdate:DispatchWorkItem?
     private var autoCaps:Bool {get{prefs.object(forKey:"autoCaps") as? Bool ?? true} set{prefs.set(newValue,forKey:"autoCaps")}}
@@ -287,25 +327,40 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         surface.translatesAutoresizingMaskIntoConstraints=false
         surface.clipsToBounds=true
         view.addSubview(surface)
-        let swipe=UIPanGestureRecognizer(target:self,action:#selector(trackSwipe(_:)))
-        swipe.maximumNumberOfTouches=1;swipe.cancelsTouchesInView=true;swipe.delegate=self
+        let swipe=DuoSwipeGesture(target:self,action:#selector(trackSwipe(_:)))
+        swipe.cancelsTouchesInView=true;swipe.delaysTouchesBegan=false;swipe.delaysTouchesEnded=false;swipe.delegate=self
+        swipe.letterAt={[weak self] pt in self?.swipeLetter(at:pt)}
         surface.addGestureRecognizer(swipe);swipePan=swipe
-        let pinch=UIPinchGestureRecognizer(target:self,action:#selector(changeSplitGesture(_:)))
-        pinch.delegate=self;surface.addGestureRecognizer(pinch)
+        // The explicit split/full button avoids a two-thumb typing motion
+        // being mistaken for a layout-changing pinch.
+        additionalSafeAreaInsets = .zero
+        view.clipsToBounds=true
+        preloadSwipeLexicon()
         NSLayoutConstraint.activate([surface.topAnchor.constraint(equalTo:view.topAnchor),surface.bottomAnchor.constraint(equalTo:view.bottomAnchor),surface.leftAnchor.constraint(equalTo:view.leftAnchor),surface.rightAnchor.constraint(equalTo:view.rightAnchor)])
-        isWide = view.bounds.width >= 560
-        landscape = view.window?.windowScene?.interfaceOrientation.isLandscape == true || view.bounds.width >= 800
+        let initial=displayLayout(for:view.bounds.width);isWide=initial.wide;landscape=initial.landscape
         heightConstraint = view.heightAnchor.constraint(equalToConstant: CGFloat(profile.height))
         heightConstraint?.priority = UILayoutPriority(999)
         heightConstraint?.isActive = true
         rebuild()
     }
+    private func displayLayout(for width:CGFloat)->(wide:Bool,landscape:Bool) {
+        // The remote keyboard may be narrower than the physical display.
+        // Use scene geometry where available, but do not force a wide layout
+        // into a narrow floating/cover keyboard.
+        let screen=view.window?.windowScene?.coordinateSpace.bounds.size
+        let aspect=screen.map{ max($0.width,$0.height)/max(1,min($0.width,$0.height)) } ?? 2
+        let screenWide=screen.map{$0.width >= 500 && aspect <= 1.65} ?? false
+        let wide=width >= 500 || (width >= 435 && screenWide)
+        let horizontal=screen.map{$0.width > $0.height && aspect > 1.65} ?? (width >= 800)
+        return (wide,horizontal)
+    }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = view.bounds.width
         guard width > 0 else{return}
-        let nextLandscape = view.window?.windowScene?.interfaceOrientation.isLandscape == true || width >= 800
-        let next = width >= 560
+        let layout=displayLayout(for:width)
+        let nextLandscape=layout.landscape
+        let next=layout.wide
         let changed = next != isWide || nextLandscape != landscape
         if changed {isWide=next;landscape=nextLandscape;lastWidth=width;updateHeight();queueLayoutRefresh()}
         else if abs(width-lastWidth)>8 {lastWidth=width;if settingsOpen && !draggingKey {queuePreview()}}
@@ -397,8 +452,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func pinRoot(_ root:UIStackView,to holder:UIView) {
         // Use physical edges rather than safe-area or readable-content layout guides.
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo:holder.topAnchor,constant:2),
-            root.bottomAnchor.constraint(equalTo:holder.bottomAnchor,constant:-2),
+            root.topAnchor.constraint(equalTo:holder.topAnchor),
+            root.bottomAnchor.constraint(equalTo:holder.bottomAnchor),
             root.centerXAnchor.constraint(equalTo:holder.centerXAnchor),
             root.widthAnchor.constraint(equalTo:holder.widthAnchor,multiplier:CGFloat(widthPercent/100),constant:-CGFloat(profile.horizontalInset*2))
         ])
@@ -473,10 +528,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         
         for (id, symbol, title) in toolbarItems {
             let b = toolButton(symbol, label:title) { [weak self] in self?.press(id) }
-            b.widthAnchor.constraint(equalToConstant: preview ? 25 : (isWide ? 66 : 34)).isActive = true
+            b.widthAnchor.constraint(equalToConstant: preview ? 25 : (isWide ? (id == "settings" ? 80 : 66) : 34)).isActive = true
             if !preview && isWide {
                 var config=UIButton.Configuration.plain();config.image=UIImage(systemName:symbol)
-                config.title=title;config.imagePadding=3;config.imagePlacement = .leading;config.baseForegroundColor=ink;config.preferredSymbolConfigurationForImage=UIImage.SymbolConfiguration(pointSize:15)
+                config.title=title;config.titleLineBreakMode = .byTruncatingTail;config.imagePadding=3;config.imagePlacement = .leading;config.baseForegroundColor=ink;config.preferredSymbolConfigurationForImage=UIImage.SymbolConfiguration(pointSize:15)
                 config.contentInsets=NSDirectionalEdgeInsets(top:0,leading:2,bottom:0,trailing:2)
                 config.titleTextAttributesTransformer=UIConfigurationTextAttributesTransformer{incoming in var result=incoming;result.font = .systemFont(ofSize:10,weight:.medium);return result}
                 b.configuration=config
@@ -489,7 +544,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let b = UIButton(type:.system); b.setTitle(preview ? sample : "",for:.normal); b.setTitleColor(ink,for:.normal)
             b.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
             b.titleLabel?.font = .systemFont(ofSize:preview ? 12 : 15,weight:.medium)
-            b.titleLabel?.adjustsFontSizeToFitWidth=true
+            b.titleLabel?.adjustsFontSizeToFitWidth=true;b.titleLabel?.numberOfLines=1;b.titleLabel?.lineBreakMode = .byTruncatingTail
             b.addAction(UIAction { [weak self, weak b] _ in if let text=b?.currentTitle, !text.isEmpty { self?.acceptSuggestion(text) } }, for:.touchUpInside)
             b.isUserInteractionEnabled = !preview
             if !preview { suggestions.append(b) }; suggestionStack.addArrangedSubview(b)
@@ -608,13 +663,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
                 }
                 r.append(("delete","⌫",1.2*(p.keyWidths["delete"] ?? 1)))
             }
-            // Maintain comparable key pitch on shorter rows, instead of inflating the few keys.
-            let baseline=arabic ? 6.0:5.0
-            let leftUnits=l.reduce(0.0){$0+$1.2},rightUnits=r.reduce(0.0){$0+$1.2}
-            let lPad=max(0,baseline-leftUnits)*0.35,rPad=max(0,baseline-rightUnits)*0.35
-            // Reclaim the outside edge; any short-row inset is toward the fold.
-            left.addArrangedSubview(makeRow(l,split:false,preview:preview,rightPadding:lPad))
-            right.addArrangedSubview(makeRow(r,split:false,preview:preview,leftPadding:rPad))
+            // Every row fills its own bank flush to both edges. Shorter
+            // rows use the available space instead of indenting H/B or G/V.
+            left.addArrangedSubview(makeRow(l,split:false,preview:preview))
+            right.addArrangedSubview(makeRow(r,split:false,preview:preview))
         }
         let (leftBottom,rightBottom)=splitBottom(preview:preview)
         left.addArrangedSubview(makeRow(leftBottom,split:false,preview:preview))
@@ -647,7 +699,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         return row
     }
     private func makeKey(id: String, label: String, preview: Bool = false) -> UIButton {
-        let btn = DuoKey(type: .custom); btn.accessibilityIdentifier = id; btn.touchSlop=CGFloat(profile.gap)/2
+        let btn = DuoKey(type: .custom); btn.accessibilityIdentifier = id; btn.touchSlop=min(3,CGFloat(profile.gap)/2)
         let symbols = ["globe":"globe","emoji":"face.smiling","delete":"delete.left","return":"return","shift": (shifted || caps ? "shift.fill" : "shift")]
         let special = ["page","globe","emoji","comma","return","shift","delete","marks","period"].contains(id)
         let iconAllowed = (id != "shift" || (preview ? editorPage == .letters : page == .letters)) && !(id == "emoji" && !preview && panel == .emoji)
@@ -702,7 +754,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             hold.minimumPressDuration = 0.4; btn.addGestureRecognizer(hold)
         }
         if !preview && id == "space" {
-            let pan = UIPanGestureRecognizer(target:self,action:#selector(spacePan(_:))); btn.addGestureRecognizer(pan)
+            let hold = UILongPressGestureRecognizer(target:self,action:#selector(spacePan(_:)));hold.minimumPressDuration=0.28;hold.allowableMovement=10;btn.addGestureRecognizer(hold)
         }
         if !preview, page == .letters, alternates[id] != nil {
             let hold=UILongPressGestureRecognizer(target:self,action:#selector(holdAlternative(_:)))
@@ -714,7 +766,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         } else if page == .letters && panel == .typing && id.count==1 && id.first?.isLetter==true {
             swipeKeys.append(btn)
             btn.addAction(UIAction{[weak self,weak btn] _ in if let btn=btn{self?.showKeyPopup(btn)}},for:.touchDown)
-            btn.addAction(UIAction{[weak self] _ in self?.fadeKeyPopup()},for:[.touchUpInside,.touchUpOutside,.touchCancel])
+            btn.addAction(UIAction{[weak self,weak btn] _ in if let btn=btn{self?.fadeKeyPopup(for:btn)}},for:[.touchUpInside,.touchUpOutside,.touchCancel])
         }
         rgbKeys.append(btn); return btn
     }
@@ -740,57 +792,61 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func closeKeyPopup() {
         popupRemoval?.cancel();popupRemoval=nil
-        keyPopup?.removeFromSuperview();keyPopup=nil
+        keyPopup?.layer.removeAllAnimations();keyPopup?.removeFromSuperview()
+        popupKey=nil
     }
     private func showKeyPopup(_ key:UIButton) {
         guard popupEnabled,keyboardVisible,!settingsOpen,!nativeMenuActive,swipeTrail==nil,
               let title=key.currentTitle,!title.isEmpty else{return}
-        closeKeyPopup()
+        popupRemoval?.cancel();popupRemoval=nil
         let frame=key.convert(key.bounds,to:surface)
         guard frame.width>5,frame.height>5,surface.bounds.width>30 else{return}
         let w=min(surface.bounds.width-4,max(42,frame.width*1.45))
         let h=min(surface.bounds.height-4,max(43,frame.height*1.4))
         let x=max(2,min(frame.midX-w/2,surface.bounds.width-w-2))
-        let y=max(2,frame.minY-h+6)
-        let bubble=UILabel(frame:CGRect(x:x,y:y,width:w,height:h))
+        let y=max(2,frame.minY-h+5)
+        let bubble=keyPopup ?? UILabel()
+        bubble.layer.removeAllAnimations()
+        bubble.transform = .identity
+        bubble.frame=CGRect(x:x,y:y,width:w,height:h)
+        bubble.alpha=1
         bubble.text=title;bubble.textAlignment = .center;bubble.font = .systemFont(ofSize:min(42,max(27,CGFloat(profile.font)*1.55)),weight:.medium)
         bubble.adjustsFontSizeToFitWidth=true;bubble.textColor=ink
         bubble.backgroundColor=hex(palette.special);bubble.layer.cornerRadius=12
         bubble.layer.borderWidth=1;bubble.layer.borderColor=hex(palette.accent).withAlphaComponent(0.6).cgColor
         bubble.clipsToBounds=true;bubble.isUserInteractionEnabled=false
-        surface.addSubview(bubble);keyPopup=bubble
-        if !UIAccessibility.isReduceMotionEnabled{
-            bubble.transform=CGAffineTransform(scaleX:0.86,y:0.86)
-            UIView.animate(withDuration:0.10,delay:0,options:[.beginFromCurrentState,.allowUserInteraction],animations:{bubble.transform = .identity})
+        if bubble.superview !== surface {surface.addSubview(bubble)}
+        surface.bringSubviewToFront(bubble);keyPopup=bubble;popupKey=key
+        if !UIAccessibility.isReduceMotionEnabled {
+            let anim=CABasicAnimation(keyPath:"transform.scale")
+            anim.fromValue=0.88;anim.toValue=1;anim.duration=0.075
+            anim.timingFunction=CAMediaTimingFunction(name:.easeOut)
+            bubble.layer.add(anim,forKey:"pop")
         }
     }
-    private func fadeKeyPopup() {
-        guard let bubble=keyPopup else{return}
+    private func fadeKeyPopup(for key:UIButton) {
+        guard popupKey === key,let bubble=keyPopup else{return}
         popupRemoval?.cancel()
-        let job=DispatchWorkItem{[weak self,weak bubble] in
-            guard let self=self,let bubble=bubble,self.keyPopup === bubble else{return}
-            self.closeKeyPopup()
+        let job=DispatchWorkItem{[weak self,weak bubble,weak key] in
+            guard let self=self,let bubble=bubble,let key=key,self.popupKey === key else{return}
+            let anim=CABasicAnimation(keyPath:"opacity")
+            anim.fromValue=1;anim.toValue=0;anim.duration=0.07
+            bubble.layer.add(anim,forKey:"fade")
+            bubble.alpha=0
+            self.popupKey=nil
         }
-        popupRemoval=job;DispatchQueue.main.asyncAfter(deadline:.now()+0.065,execute:job)
+        popupRemoval=job;DispatchQueue.main.asyncAfter(deadline:.now()+0.045,execute:job)
     }
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool {
         if gestureRecognizer === swipePan {
             guard swipeEnabled,keyboardVisible,!settingsOpen,panel == .typing,page == .letters,!switchingSystemKeyboard,!nativeMenuActive else{return false}
-            guard let key=touch.view as? DuoKey,swipeKeys.contains(where:{$0===key}),let id=key.accessibilityIdentifier else{return false}
-            swipeLetters=[id];swipePoints=[touch.location(in:surface)]
+            guard let key=touch.view as? DuoKey,swipeKeys.contains(where:{$0===key}) else{return false}
             return true
         }
-        if gestureRecognizer is UIPinchGestureRecognizer {return isWide && !settingsOpen && panel == .typing && !nativeMenuActive && (touch.view as? DuoKey)?.accessibilityIdentifier != "globe"}
         return true
     }
-    @objc private func changeSplitGesture(_ g:UIPinchGestureRecognizer) {
-        if g.state == .began {pinchStart=g.scale;pinching=true;clearSwipe();closeKeyPopup()}
-        if g.state == .ended {
-            pinching=false
-            let ratio=g.scale/max(0.1,pinchStart)
-            if ratio>1.16 && !splitActive {profile.mode=2;persist();queueLayoutRefresh()}
-            else if ratio<0.86 && splitActive {profile.mode=1;persist();queueLayoutRefresh()}
-        } else if g.state == .cancelled || g.state == .failed {pinching=false}
+    private func swipeLetter(at point:CGPoint)->String? {
+        swipeKeys.first{ $0.convert($0.bounds,to:surface).contains(point) }?.accessibilityIdentifier
     }
     private func clearSwipe() {
         swipeTrail?.removeFromSuperlayer();swipeTrail=nil
@@ -799,42 +855,36 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func sampleSwipe(_ point:CGPoint) {
         if swipePoints.last.map({hypot($0.x-point.x,$0.y-point.y)>3}) ?? true {swipePoints.append(point)}
         if swipePoints.count>180 {swipePoints.remove(at:1)}
-        if let key=swipeKeys.min(by:{a,b in
-            let p=a.convert(a.bounds,to:surface),q=b.convert(b.bounds,to:surface)
-            return hypot(p.midX-point.x,p.midY-point.y)<hypot(q.midX-point.x,q.midY-point.y)
-        }),let id=key.accessibilityIdentifier {
-            let f=key.convert(key.bounds,to:surface)
-            if f.insetBy(dx:-max(4,f.width*0.24),dy:-max(4,f.height*0.24)).contains(point),
-              swipeLetters.last != id,swipeLetters.count<36{swipeLetters.append(id)}
-        }
+        if let id=swipeLetter(at:point),swipeLetters.last != id,swipeLetters.count<36 {swipeLetters.append(id)}
         let path=UIBezierPath()
         if let first=swipePoints.first {path.move(to:first);for pt in swipePoints.dropFirst(){path.addLine(to:pt)}}
-        swipeTrail?.path=path.cgPath
+        CATransaction.begin();CATransaction.setDisableActions(true);swipeTrail?.path=path.cgPath;CATransaction.commit()
     }
-    @objc private func trackSwipe(_ g:UIPanGestureRecognizer) {
-        guard keyboardVisible,!settingsOpen,!pinching,!switchingSystemKeyboard else{clearSwipe();return}
+    @objc private func trackSwipe(_ g:DuoSwipeGesture) {
+        guard keyboardVisible,!settingsOpen,!switchingSystemKeyboard else{clearSwipe();return}
         switch g.state {
         case .began:
-            closeKeyPopup();closeAlternates();cancelInputWork()
+            closeKeyPopup();closeAlternates();cancelInputWork();clearSwipe()
+            if let first=g.startingLetter {swipeLetters=[first];swipePoints=[g.start]}
             let trail=CAShapeLayer();trail.strokeColor=hex(palette.accent).withAlphaComponent(0.8).cgColor
             trail.fillColor=UIColor.clear.cgColor;trail.lineWidth=4;trail.lineCap = .round;trail.lineJoin = .round
-            surface.layer.addSublayer(trail);swipeTrail=trail;sampleSwipe(g.location(in:surface))
-        case .changed:sampleSwipe(g.location(in:surface))
+            surface.layer.addSublayer(trail);swipeTrail=trail;sampleSwipe(g.current)
+        case .changed:sampleSwipe(g.current)
         case .ended:
-            sampleSwipe(g.location(in:surface));let letters=swipeLetters;clearSwipe()
+            sampleSwipe(g.current);let letters=swipeLetters;clearSwipe()
             if letters.count>=2 {
                 let result=decodeSwipe(letters)
                 if !result.isEmpty {
                     let word=(!arabic && (shifted || caps)) ? (caps ? result.uppercased():result.prefix(1).uppercased()+String(result.dropFirst())):result
                     textDocumentProxy.insertText(word+" ");shifted=false;manuallyShifted=false;updateCase()
-                }
+                } else if let first=letters.first {press(first)}
             } else if let letter=letters.first {press(letter)}
             scheduleSuggestions()
         case .cancelled,.failed:clearSwipe();scheduleSuggestions()
         default:break
         }
     }
-    private func normalizedSwipe(_ word:String)->[Character] {
+    private static func normalizedSwipe(_ word:String)->[Character] {
         let replacements:[Character:Character]=["أ":"ا","إ":"ا","آ":"ا","ٱ":"ا","ؤ":"و","ئ":"ي"]
         var result:[Character]=[]
         for character in word.lowercased() where character.isLetter {
@@ -843,12 +893,17 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
         return result
     }
-    private func swipeLexicon()->[(String,[Character],Int)] {
+    private func preloadSwipeLexicon() {
         let language=arabic ? "ar":"en"
-        if let existing=lexiconCache[language]{return existing}
-        let fallback=arabic ? "مرحبا السلام عليكم شلونك شخبارك تمام شكرا هلا البحرين اليوم بكره بكرة حبيبي انا انت ابي اريد كيف وين ليش مو احب ممكن صباح الخير مساء النور" : "hello hey hi how are you what where when why thanks thank please good morning night today tomorrow time never always love want need have about this that there their they from with just like really thing people keyboard language world iphone fold typing quick brown fox jumps over lazy dog"
+        DispatchQueue.global(qos:.utility).async{[weak self] in
+            let entries=Self.loadSwipeLexicon(language:language,includeFile:true)
+            DispatchQueue.main.async{[weak self] in self?.lexiconCache[language]=entries}
+        }
+    }
+    private static func loadSwipeLexicon(language:String,includeFile:Bool)->[(String,[Character],Int)] {
+        let fallback=language=="ar" ? "مرحبا السلام عليكم شلونك شخبارك تمام شكرا هلا البحرين اليوم بكره بكرة حبيبي انا انت ابي اريد كيف وين ليش مو احب ممكن صباح الخير مساء النور" : "hello hey hi how are you what where when why thanks thank please good morning night today tomorrow time never always love want need have about this that there their they from with just like really thing people keyboard language world iphone fold typing quick brown fox jumps over lazy dog"
         var words=fallback.split(separator:" ").map(String.init)
-        if let url=Bundle.main.url(forResource:"Swipe-"+language,withExtension:"txt"),let data=try? String(contentsOf:url,encoding:.utf8){
+        if includeFile,let url=Bundle.main.url(forResource:"Swipe-"+language,withExtension:"txt"),let data=try? String(contentsOf:url,encoding:.utf8){
             words += data.split(whereSeparator:{$0.isNewline}).prefix(15000).map{String($0.split(separator:" ").first ?? "")}
         }
         var seen=Set<String>(),out:[(String,[Character],Int)]=[]
@@ -856,12 +911,13 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let path=normalizedSwipe(word)
             if path.count>=2{out.append((word,path,out.count))}
         }
-        lexiconCache=[language:out];return out
+        return out
     }
     private func decodeSwipe(_ letters:[String])->String {
-        let path=normalizedSwipe(letters.joined())
+        let path=Self.normalizedSwipe(letters.joined())
         guard path.count>=2 else{return letters.first ?? ""}
-        let candidates=swipeLexicon()
+        let language=arabic ? "ar":"en"
+        let candidates=lexiconCache[language] ?? Self.loadSwipeLexicon(language:language,includeFile:false)
         var best=(word:"",score:Double.infinity)
         // Extra traversed letters are cheap; missing intended letters are more expensive.
         for (word,keys,rank) in candidates where keys.first==path.first && keys.last==path.last && keys.count<=path.count+3 {
@@ -876,7 +932,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             let score=previous[path.count]+log1p(Double(rank))*0.055
             if score<best.score {best=(word,score)}
         }
-        return best.score<=max(1.5,Double(path.count)*0.62) ? best.word:letters.joined()
+        return best.score<=max(0.9,Double(path.count)*0.45) ? best.word:""
     }
     private func requestSystemKeyboard() {
         guard keyboardVisible,!switchingSystemKeyboard else{return}
@@ -937,9 +993,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             } else {alternativeSelection=nil;alternativeButtons.forEach{$0.backgroundColor = .clear}}
         case .ended:
             if let i=alternativeSelection {commitAlternative(i)}
-            else { // Keep the chooser briefly available for a separate tap.
-                DispatchQueue.main.asyncAfter(deadline:.now()+2.0){[weak self,weak popup=alternativeView] in if self?.alternativeView === popup {self?.closeAlternates()}}
-            }
+            else {closeAlternates()}
         case .cancelled,.failed:closeAlternates()
         default:break
         }
@@ -950,11 +1004,14 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         if shifted && !caps {shifted=false;manuallyShifted=false;updateCase()}
         scheduleSuggestions()
     }
-    @objc private func spacePan(_ g: UIPanGestureRecognizer) {
+    @objc private func spacePan(_ g: UILongPressGestureRecognizer) {
         guard keyboardVisible,!switchingSystemKeyboard,!settingsOpen else{return}
-        let delta=g.translation(in:g.view).x
-        let n=Int(delta/14)
-        if n != 0 { textDocumentProxy.adjustTextPosition(byCharacterOffset:n); g.setTranslation(.zero,in:g.view) }
+        let x=g.location(in:surface).x
+        if g.state == .began {spaceDragX=x}
+        if g.state == .changed {
+            let n=Int((x-spaceDragX)/14)
+            if n != 0 {textDocumentProxy.adjustTextPosition(byCharacterOffset:n);spaceDragX += CGFloat(n)*14}
+        }
     }
     @objc private func holdDelete(_ recognizer: UILongPressGestureRecognizer) {
         if recognizer.state == .began {
@@ -1527,6 +1584,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         switch settingsTab {
         case 0: break
         case 1:
+            let viewport=surface.bounds.size
+            let screenWidth=view.window?.windowScene?.coordinateSpace.bounds.width ?? viewport.width
+            content.addArrangedSubview(label("Available keyboard width: \(Int(viewport.width)) pt · display: \(Int(screenWidth)) pt. iOS controls the outer keyboard container."))
             content.addArrangedSubview(actionButton("Reset keyboard dimensions"){[weak self] in self?.resetDimensions()})
             content.addArrangedSubview(actionButton("Reset all keys"){[weak self] in self?.resetKeys()})
             content.addArrangedSubview(actionButton("Reset keyboard and keys to standard"){[weak self] in self?.resetGeometry()})
