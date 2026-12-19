@@ -65,15 +65,26 @@ private final class DuoSwipeGesture: UIGestureRecognizer {
         tracked=nil;startingLetter=nil;travel=0;super.reset()
     }
 }
+private final class DuoEmojiFlowLayout: UICollectionViewFlowLayout {
+    override func shouldInvalidateLayout(forBoundsChange newBounds:CGRect)->Bool {
+        guard let old=collectionView?.bounds else{return true}
+        return old.size != newBounds.size
+    }
+}
 private final class DuoEmojiCell: UICollectionViewCell {
     let glyph = UILabel()
     override init(frame: CGRect) {
         super.init(frame:frame)
         glyph.translatesAutoresizingMaskIntoConstraints=false; glyph.textAlignment = .center
-        glyph.font = .systemFont(ofSize:32); glyph.adjustsFontSizeToFitWidth=true
+        glyph.font = .systemFont(ofSize:36); glyph.adjustsFontSizeToFitWidth=true;glyph.minimumScaleFactor=0.65
         contentView.addSubview(glyph)
         NSLayoutConstraint.activate([glyph.topAnchor.constraint(equalTo:contentView.topAnchor),glyph.bottomAnchor.constraint(equalTo:contentView.bottomAnchor),glyph.leftAnchor.constraint(equalTo:contentView.leftAnchor),glyph.rightAnchor.constraint(equalTo:contentView.rightAnchor)])
         isAccessibilityElement=true
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size=max(16,min(42,floor(min(bounds.width,bounds.height)*0.80)))
+        if abs(glyph.font.pointSize-size)>0.5 {glyph.font = .systemFont(ofSize:size)}
     }
     required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
 }
@@ -94,6 +105,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var clips: [Clip] = []
     private var clipMessage = ""
     private var emojiCategory = 0
+    private var emojiPreviousPage:Page = .letters
     private var emojiQuery=""
     private var emojiSearching=false
     private var searchArabic=false
@@ -222,6 +234,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var suggestions: [UIButton] = []
     private var checker:UITextChecker?
     private var suggestionTimer: Timer?
+    private var suggestionDue:TimeInterval=0
     private var previewHolder: UIView?
     
     private var settingsTab = 0
@@ -879,25 +892,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         bubble.clipsToBounds=true;bubble.isUserInteractionEnabled=false
         if bubble.superview !== surface {surface.addSubview(bubble)}
         surface.bringSubviewToFront(bubble);keyPopup=bubble;popupKey=key
-        if !UIAccessibility.isReduceMotionEnabled {
-            let anim=CABasicAnimation(keyPath:"transform.scale")
-            anim.fromValue=0.88;anim.toValue=1;anim.duration=0.075
-            anim.timingFunction=CAMediaTimingFunction(name:.easeOut)
-            bubble.layer.add(anim,forKey:"pop")
-        }
     }
     private func fadeKeyPopup(for key:UIButton) {
         guard popupKey === key,let bubble=keyPopup else{return}
         popupRemoval?.cancel()
-        let job=DispatchWorkItem{[weak self,weak bubble,weak key] in
-            guard let self=self,let bubble=bubble,let key=key,self.popupKey === key else{return}
-            let anim=CABasicAnimation(keyPath:"opacity")
-            anim.fromValue=1;anim.toValue=0;anim.duration=0.07
-            bubble.layer.add(anim,forKey:"fade")
-            bubble.alpha=0
-            self.popupKey=nil
-        }
-        popupRemoval=job;DispatchQueue.main.asyncAfter(deadline:.now()+0.045,execute:job)
+        bubble.alpha=0
+        popupKey=nil
     }
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool {
         if gestureRecognizer === swipePan {
@@ -1157,7 +1157,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         caseRefresh?.cancel();caseRefresh=nil
         closeAlternates()
         if id != "delete" {correctionUndo=nil}
-        if haptic { feedback.impactOccurred(); feedback.prepare() }
+        defer { if haptic { feedback.impactOccurred() } }
         let now=ProcessInfo.processInfo.systemUptime
         if id != "space" {lastSpaceTime=0}; if id != "shift" {lastShift=nil}
         switch id {
@@ -1174,8 +1174,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         case "settings": settingsOpen = true; selectedKey = "space";editorKeyLeft=true;editorMode = .height;editorPage = .letters;settingsTab=0; rebuild()
         case "clipboard": panel = .clipboard; clipMessage=""; rebuild()
         case "emoji":
-            if panel == .emoji {panel = .typing;page = .letters}
-            else {panel = .emoji;searchArabic=arabic}
+            if panel == .emoji {panel = .typing;page = emojiPreviousPage}
+            else {emojiPreviousPage=page;panel = .emoji;searchArabic=arabic;emojiCategory=0}
             emojiSearching=false;emojiQuery="";rebuild()
         case "marks": page = page == .marks ? .letters:.marks; panel = .typing; rebuild()
         case "page": page = panel == .emoji || page == .letters ? .numbers : .letters; panel = .typing; rebuild()
@@ -1237,6 +1237,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         return true
     }
     private func insertSmartCharacter(_ value:String) {
+        guard value=="\"" || value=="'" || value=="-" else{textDocumentProxy.insertText(value);return}
         guard smartPunctuation,plainTextField,!arabic else{textDocumentProxy.insertText(value);return}
         let last=textDocumentProxy.documentContextBeforeInput?.last
         if textDocumentProxy.smartQuotesType != .no && (value=="\"" || value=="'") {
@@ -1301,9 +1302,21 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         scheduleSuggestions()
     }
     private func scheduleSuggestions() {
-        suggestionTimer?.invalidate()
-        guard keyboardVisible,!trackpadActive,!shiftDragActive,(suggestionsEnabled || autoCorrect),!switchingSystemKeyboard,!nativeMenuActive,!settingsOpen,panel == .typing else{return}
-        suggestionTimer=Timer.scheduledTimer(withTimeInterval:0.45,repeats:false){ [weak self] _ in self?.refreshSuggestions() }
+        guard keyboardVisible,!trackpadActive,!shiftDragActive,(suggestionsEnabled || autoCorrect),!switchingSystemKeyboard,!nativeMenuActive,!settingsOpen,panel == .typing else {
+            suggestionTimer?.invalidate();suggestionTimer=nil;return
+        }
+        suggestionDue=ProcessInfo.processInfo.systemUptime+0.45
+        guard suggestionTimer == nil else{return}
+        armSuggestionTimer(after:0.45)
+    }
+    private func armSuggestionTimer(after delay:TimeInterval) {
+        suggestionTimer=Timer.scheduledTimer(withTimeInterval:max(0.02,delay),repeats:false){[weak self] _ in
+            guard let self=self else{return}
+            self.suggestionTimer=nil
+            let remaining=self.suggestionDue-ProcessInfo.processInfo.systemUptime
+            if remaining>0.02 {self.armSuggestionTimer(after:remaining)}
+            else {self.refreshSuggestions()}
+        }
     }
     private func refreshSuggestions() {
         guard keyboardVisible,!rebuilding,!switchingSystemKeyboard,!nativeMenuActive,panel == .typing,!settingsOpen else{return}
@@ -1455,7 +1468,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             emojiSections=[shownEmoji]
             emojiHeading?.text=shownEmoji.isEmpty ? "No matching emojis":"Search results · "+String(shownEmoji.count)
         } else {
-            var recents=emojiRecents.map(emojiByString)
+            var seen=Set<String>();var recents=emojiRecents.filter{seen.insert($0).inserted}.map(emojiByString)
             if recents.isEmpty {recents=[emojiByString("😀")]}
             emojiSections=[recents]+groupedEmoji
             updateEmojiCategory(emojiCategory)
@@ -1467,37 +1480,58 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         else {jumpToEmojiCategory(emojiCategory)}
     }
     private func makeEmoji() {
-        let root=UIStackView();root.axis = .vertical;root.spacing=CGFloat(profile.gap);root.translatesAutoresizingMaskIntoConstraints=false
+        let root=UIStackView();root.axis = .vertical;root.spacing=5;root.translatesAutoresizingMaskIntoConstraints=false
+        root.semanticContentAttribute = .forceLeftToRight
+        surface.backgroundColor=darkMode ? UIColor(white:0.16,alpha:1):UIColor(white:0.92,alpha:1)
+        view.backgroundColor=surface.backgroundColor
         surface.addSubview(root)
-        pinRoot(root,to:surface)
+        NSLayoutConstraint.activate([root.topAnchor.constraint(equalTo:surface.topAnchor,constant:6),root.bottomAnchor.constraint(equalTo:surface.bottomAnchor,constant:-5),root.leadingAnchor.constraint(equalTo:surface.leadingAnchor,constant:6),root.trailingAnchor.constraint(equalTo:surface.trailingAnchor,constant:-6)])
         emojiTabs.removeAll()
-        let heading=UILabel();heading.textColor=ink.withAlphaComponent(0.75);heading.font = .systemFont(ofSize:12,weight:.semibold)
-        emojiHeading=heading
-        let search=UIStackView();search.axis = .horizontal;search.spacing=4
-        let toggle=toolButton("magnifyingglass",label:"Search emojis"){[weak self] in self?.emojiSearching=true;self?.rebuild()};toggle.widthAnchor.constraint(equalToConstant:32).isActive=true
+        emojiHeading=nil
+        let search=UIStackView();search.axis = .horizontal;search.spacing=6
+        let searchField=UIStackView();searchField.axis = .horizontal;searchField.alignment = .center;searchField.spacing=7
+        searchField.isLayoutMarginsRelativeArrangement=true;searchField.layoutMargins=UIEdgeInsets(top:0,left:10,bottom:0,right:8)
+        searchField.backgroundColor=darkMode ? UIColor(white:0.26,alpha:1):UIColor(white:0.84,alpha:1)
+        searchField.layer.cornerRadius=10
+        let icon=UIImageView(image:UIImage(systemName:"magnifyingglass"));icon.tintColor=ink.withAlphaComponent(0.7);icon.contentMode = .scaleAspectFit
+        icon.widthAnchor.constraint(equalToConstant:17).isActive=true;icon.heightAnchor.constraint(equalToConstant:17).isActive=true
         let query=UILabel();query.textColor=ink;query.font = .systemFont(ofSize:14);query.text=emojiQuery.isEmpty ? (searchArabic ? "ابحث عن الرموز":"Search emojis") : emojiQuery;queryLabel=query
-        query.backgroundColor=hex(palette.special).withAlphaComponent(0.65);query.layer.cornerRadius=7;query.clipsToBounds=true;query.isUserInteractionEnabled=true;query.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(openEmojiSearch)))
-        let clear=toolButton("xmark.circle",label:"Clear emoji search"){[weak self] in self?.emojiQuery="";self?.reloadEmoji()};clear.widthAnchor.constraint(equalToConstant:30).isActive=true
-        search.addArrangedSubview(toggle);search.addArrangedSubview(query);search.addArrangedSubview(clear)
-        search.heightAnchor.constraint(equalToConstant:toolbarHeight).isActive=true;root.addArrangedSubview(search);root.addArrangedSubview(heading)
-        let layout=UICollectionViewFlowLayout();layout.scrollDirection = .horizontal;layout.minimumInteritemSpacing=2;layout.minimumLineSpacing=3
-        layout.sectionInset=UIEdgeInsets(top:1,left:3,bottom:1,right:9)
+        query.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        searchField.addArrangedSubview(icon);searchField.addArrangedSubview(query)
+        searchField.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(openEmojiSearch)))
+        search.addArrangedSubview(searchField)
+        if emojiSearching {
+            let clear=toolButton("xmark.circle",label:"Clear emoji search"){[weak self] in self?.emojiQuery="";self?.reloadEmoji()}
+            clear.widthAnchor.constraint(equalToConstant:30).isActive=true;search.addArrangedSubview(clear)
+        }
+        search.heightAnchor.constraint(equalToConstant:landscape ? 28:34).isActive=true;root.addArrangedSubview(search)
+        let layout=DuoEmojiFlowLayout();layout.scrollDirection = .horizontal;layout.minimumInteritemSpacing=1;layout.minimumLineSpacing=2
+        layout.sectionInset=UIEdgeInsets(top:0,left:2,bottom:0,right:5)
         let grid=UICollectionView(frame:.zero,collectionViewLayout:layout);grid.backgroundColor = .clear;grid.dataSource=self;grid.delegate=self
         grid.register(DuoEmojiCell.self,forCellWithReuseIdentifier:"emoji");grid.alwaysBounceHorizontal=true
+        grid.delaysContentTouches=false;grid.canCancelContentTouches=true;grid.contentInsetAdjustmentBehavior = .never
         grid.showsHorizontalScrollIndicator=false;grid.showsVerticalScrollIndicator=false
         root.addArrangedSubview(grid);emojiGrid=grid
         if !emojiSearching {
-            let bottom=UIStackView();bottom.axis = .horizontal;bottom.distribution = .fillEqually;bottom.spacing=2
+            let bottom=UIStackView();bottom.axis = .horizontal;bottom.spacing=3
+            let back=UIButton(type:.system);back.setTitle(arabic ? "أبج":"ABC",for:.normal);back.setTitleColor(ink,for:.normal)
+            back.titleLabel?.font = .systemFont(ofSize:15,weight:.medium);back.layer.cornerRadius=8;back.backgroundColor=hex(palette.special)
+            back.accessibilityLabel=arabic ? "Back to Arabic":"Back to English"
+            back.addAction(UIAction{[weak self] _ in self?.press("emoji")},for:.touchUpInside)
+            back.widthAnchor.constraint(equalToConstant:42).isActive=true;bottom.addArrangedSubview(back)
+            let tabs=UIStackView();tabs.axis = .horizontal;tabs.distribution = .fillEqually;tabs.spacing=1
             let icons=["clock","face.smiling","hand.wave","pawprint","fork.knife","car","soccerball","lightbulb","heart","flag"]
             for (index,icon) in icons.enumerated(){
-                let b=UIButton(type:.system);b.setImage(UIImage(systemName:icon,withConfiguration:UIImage.SymbolConfiguration(pointSize:18)),for:.normal)
-                b.tintColor=ink;b.layer.cornerRadius=8;b.accessibilityLabel=index==0 ? "Recently used":emojiGroups[index-1]
+                let b=UIButton(type:.system);b.setImage(UIImage(systemName:icon,withConfiguration:UIImage.SymbolConfiguration(pointSize:15)),for:.normal)
+                b.tintColor=ink;b.layer.cornerRadius=7;b.accessibilityLabel=index==0 ? "Recently used":emojiGroups[index-1]
+                b.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
                 b.addAction(UIAction{[weak self] _ in self?.jumpToEmojiCategory(index)},for:.touchUpInside)
-                emojiTabs.append(b);bottom.addArrangedSubview(b)
+                emojiTabs.append(b);tabs.addArrangedSubview(b)
             }
+            bottom.addArrangedSubview(tabs)
             let del=toolButton("delete.left",label:"Delete"){[weak self] in self?.textDocumentProxy.deleteBackward()}
-            bottom.addArrangedSubview(del)
-            bottom.heightAnchor.constraint(equalToConstant:landscape ? 27 : 34).isActive=true;root.addArrangedSubview(bottom)
+            del.widthAnchor.constraint(equalToConstant:36).isActive=true;bottom.addArrangedSubview(del)
+            bottom.heightAnchor.constraint(equalToConstant:landscape ? 29:34).isActive=true;root.addArrangedSubview(bottom)
         }
         if emojiSearching {
             let mini=UIStackView();mini.axis = .vertical;mini.distribution = .fillEqually;mini.spacing=2
@@ -1516,10 +1550,6 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
                 b.addAction(UIAction{[weak self] _ in guard let self=self else{return};switch action {case 0:self.searchArabic.toggle();self.rebuild();case 1:self.emojiQuery.append(" ");self.queueEmojiSearch();case 2:if !self.emojiQuery.isEmpty{self.emojiQuery.removeLast()};self.queueEmojiSearch();default:self.emojiSearching=false;self.emojiQuery="";self.rebuild()}},for:.touchUpInside);tools.addArrangedSubview(b)
             };mini.addArrangedSubview(tools);mini.heightAnchor.constraint(equalToConstant:landscape || profile.height<245 ? 90 : 108).isActive=true;root.addArrangedSubview(mini)
         }
-        let footer=bottomBar(preview:false)
-        root.addArrangedSubview(footer)
-        // Exactly the typing row's position, width and nominal height.
-        footer.heightAnchor.constraint(equalTo:root.heightAnchor,multiplier:0.25,constant:-toolbarHeight/4-CGFloat(profile.gap)).isActive=true
         let gridMinimum=grid.heightAnchor.constraint(greaterThanOrEqualToConstant:20);gridMinimum.priority = .defaultHigh;gridMinimum.isActive=true
         reloadEmoji()
     }
@@ -1541,8 +1571,11 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     func collectionView(_ collectionView:UICollectionView,layout collectionViewLayout:UICollectionViewLayout,sizeForItemAt indexPath:IndexPath)->CGSize {
         let h=collectionView.bounds.height
         guard h.isFinite,h>2 else{return CGSize(width:41,height:1)}
-        let rows=max(1,Int((h-2)/40))
-        return CGSize(width:41,height:max(1,min(50,floor((h-2-CGFloat(rows-1)*2)/CGFloat(rows)))))
+        let rows=emojiSearching ? max(1,min(2,Int(h/32))):max(1,min(4,Int(h/26)))
+        let cellHeight=max(1,floor((h-CGFloat(rows-1))/CGFloat(rows)))
+        let columns=max(5,Int(collectionView.bounds.width/44))
+        let cellWidth=max(30,floor((collectionView.bounds.width-CGFloat(columns-1)*2-7)/CGFloat(columns)))
+        return CGSize(width:cellWidth,height:cellHeight)
     }
     func scrollViewDidEndDecelerating(_ scrollView:UIScrollView){syncEmojiScroll(scrollView)}
     func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool){if !decelerate {syncEmojiScroll(scrollView)}}

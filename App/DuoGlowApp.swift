@@ -18,7 +18,7 @@ struct HomeView: View {
                             .background(LinearGradient(colors:[.purple,.cyan],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:17))
                         VStack(alignment:.leading,spacing:3) {
                             Text("Mikey").font(.system(size:34,weight:.bold,design:.rounded))
-                            Text("Version 2.3.4 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Version 2.3.5 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                     let wide=geo.size.width>620
