@@ -18,7 +18,7 @@ struct HomeView: View {
                             .background(LinearGradient(colors:[.purple,.cyan],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:17))
                         VStack(alignment:.leading,spacing:3) {
                             Text("Mikey").font(.system(size:34,weight:.bold,design:.rounded))
-                            Text("Version 2.2.7 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Version 2.3.0 · English + العربية").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                     let wide=geo.size.width>620
@@ -38,7 +38,7 @@ struct HomeView: View {
     private var practiceCard: some View {
         VStack(alignment:.leading,spacing:12){
             Label("Live preview & setup",systemImage:"slider.horizontal.3").font(.title2.bold())
-            Text("Tap below, switch to Mikey, then tap Settings (the gear). The keyboard preview updates with your adjustments. Tap the smiley beside the globe for emoji search and tones; tap ABC or أبج in that same bottom-row position to return, or Themes for Kaneki artwork and your own copied photo.").foregroundStyle(.secondary)
+            Text("Tap below, switch to Mikey, then tap Settings (the gear). In Resize, drag the top and side grips, or drag a key itself. Swipe across letters to enter a word. Tap the smiley beside the globe for emoji search and tones; tap ABC or أبج in that same bottom-row position to return, or Themes for Kaneki artwork and your own copied photo.").foregroundStyle(.secondary)
             TextEditor(text:$practice).frame(minHeight:100).padding(5).background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).stroke(.secondary.opacity(0.25)))
             Button("Clear practice text"){practice=""}.font(.subheadline)
         }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))
@@ -47,8 +47,8 @@ struct HomeView: View {
         VStack(alignment:.leading,spacing:12){
             Label("Enable Mikey",systemImage:"keyboard").font(.title2.bold())
             Text("1. Settings → General → Keyboard → Keyboards.")
-            Text("2. Add New Keyboard → Mikey.")
-            Text("3. Tap the globe in Mikey to switch English/Arabic. Hold it for the language menu, or tap iOS to switch away from Mikey.")
+            Text("2. Add New Keyboard → Mikey English and Mikey العربية. Enable both.")
+            Text("3. Use the system globe to select the two separate Mikey entries. Tap the Mikey globe to switch to the next enabled keyboard; hold for more options.")
             Text("4. For clipboard only, tap Mikey in Settings and enable Allow Full Access.")
             Text("Unfold your Duo and use the toolbar layout button to switch between full width and split. Each display and landscape orientation has independent sizing; both split spacebars and other keys can be adjusted in Settings.").font(.footnote).foregroundStyle(.secondary)
         }.padding(18).frame(maxWidth:.infinity,alignment:.leading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:20))

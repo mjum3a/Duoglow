@@ -25,16 +25,31 @@ targets:
     dependencies:
       - target: DuoGlowKeyboard
         embed: true
+      - target: DuoGlowArabicKeyboard
+        embed: true
   DuoGlowKeyboard:
     type: app-extension
     platform: iOS
     sources:
       - path: Keyboard
-        excludes: [Info.plist]
+        excludes: [Info.plist, ArabicInfo.plist]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.duoglow.personal.keyboard
         INFOPLIST_FILE: Keyboard/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+  DuoGlowArabicKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Keyboard
+        excludes: [Info.plist, ArabicInfo.plist]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.duoglow.personal.keyboard.ar
+        INFOPLIST_FILE: Keyboard/ArabicInfo.plist
         GENERATE_INFOPLIST_FILE: NO
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
