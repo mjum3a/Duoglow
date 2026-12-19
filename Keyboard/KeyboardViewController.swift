@@ -93,14 +93,19 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var lexiconCache:[String:[(String,[Character],Int)]]=[:]
     private weak var keyPopup:UILabel?
     private var popupRemoval:DispatchWorkItem?
-    private enum ResizeTarget { case height, width, leftBank, rightBank, key(String,Bool) }
+    private enum EditorMode:Int {case height=0,width=1,keys=2,left=3,right=4}
+    private var editorMode:EditorMode = .height
     private weak var resizeCanvas:UIView?
     private var resizeKeys:[UIButton]=[]
-    private var resizeTarget:ResizeTarget?
-    private var resizeInitial:Double=0
-    private var resizeSign:Double=1
-    private weak var resizeReadout:UILabel?
-    private var resizeGrips:[UILabel]=[]
+    private weak var editorSegments:UISegmentedControl?
+    private weak var editorSlider:UISlider?
+    private weak var editorReadout:UILabel?
+    private weak var editorReset:UIButton?
+    private var editorKeyLeft=true
+    private var draggingKey=false
+    private var resizeInitial:Double=1
+    private var dragKeyWidth:CGFloat=44
+    private var editorPage:Page = .letters
     private var pinchStart:CGFloat=1
     private var pinching=false
     private var switchingSystemKeyboard=false
@@ -157,7 +162,6 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var checker:UITextChecker?
     private var suggestionTimer: Timer?
     private var previewHolder: UIView?
-    private var previewHeight: NSLayoutConstraint?
     
     private var settingsTab = 0
     private var widthPercent: Double {
@@ -300,12 +304,11 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         super.viewDidLayoutSubviews()
         let width = view.bounds.width
         guard width > 0 else{return}
-        if settingsOpen,resizeTarget==nil,resizeGrips.isEmpty,let canvas=resizeCanvas,canvas.bounds.height>40 {queuePreview()}
         let nextLandscape = view.window?.windowScene?.interfaceOrientation.isLandscape == true || width >= 800
         let next = width >= 560
         let changed = next != isWide || nextLandscape != landscape
         if changed {isWide=next;landscape=nextLandscape;lastWidth=width;updateHeight();queueLayoutRefresh()}
-        else if abs(width-lastWidth)>8 {lastWidth=width;if settingsOpen && resizeTarget==nil {queuePreview()}}
+        else if abs(width-lastWidth)>8 {lastWidth=width;if settingsOpen && !draggingKey {queuePreview()}}
     }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -378,7 +381,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         DispatchQueue.main.asyncAfter(deadline:.now()+0.045,execute:work)
     }
     private func updateHeight() {
-        let desired:CGFloat = settingsOpen ? (landscape ? 245 : (isWide ? 315 : 275)) : CGFloat(profile.height)
+        let desired:CGFloat
+        if settingsOpen && settingsTab==0 {
+            // Show the real key rows at their normal height, plus the editor tools.
+            desired=CGFloat(profile.height)+CGFloat(landscape ? 53:49)
+        } else if settingsOpen {desired=landscape ? 245:(isWide ? 315:275)}
+        else {desired=CGFloat(profile.height)}
         guard let heightConstraint=heightConstraint,abs(heightConstraint.constant-desired)>0.5 else{return}
         heightConstraint.constant=desired
         view.setNeedsLayout()
@@ -417,9 +425,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         if arabic { return [["ض","ص","ث","ق","ف","غ","ع","ه","خ","ح","ج"],["ش","س","ي","ب","ل","ا","ت","ن","م","ك","ة"],["ء","ظ","ط","ذ","د","ز","ر","و","ى"]] }
         return [Array("qwertyuiop").map(String.init), Array("asdfghjkl").map(String.init), Array("zxcvbnm").map(String.init)]
     }
-    private var rows: [[String]] {
+    private var rows: [[String]] {rows(for:page)}
+    private func rows(for target:Page)->[[String]] {
         let nums = arabic && arabicDigits ? Array("١٢٣٤٥٦٧٨٩٠").map(String.init) : Array("1234567890").map(String.init)
-        switch page {
+        switch target {
         case .letters: return letterRows
         case .numbers: return [nums, ["-","/",":",arabic ? "؛":";","(",")","$","&","@","\""], [".",arabic ? "،":",",arabic ? "؟":"?","!","'"]]
         case .symbols: return [["[","]","{","}","#","%","^","*","+","="],["_","\\","|","~","<",">","€","£","¥","•"],[".",arabic ? "،":",",arabic ? "؟":"?","!","’","÷","×","₿"]]
@@ -431,16 +440,16 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         rebuilding=true
         defer{rebuilding=false}
         cancelInputWork()
-        stopRGB();closeAlternates();closeKeyPopup();clearSwipe();swipeKeys.removeAll();resizeKeys.removeAll();resizeGrips.removeAll();resizeCanvas=nil;previewUpdate?.cancel(); previewUpdate=nil
+        stopRGB();closeAlternates();closeKeyPopup();clearSwipe();swipeKeys.removeAll();resizeKeys.removeAll();resizeCanvas=nil;draggingKey=false;previewUpdate?.cancel(); previewUpdate=nil
         if let grid=emojiGrid {grid.delegate=nil;grid.dataSource=nil;emojiGrid=nil}
         emojiTabs.removeAll()
         surface.subviews.forEach { $0.removeFromSuperview() }
         releaseEmojiCachesIfIdle()
         if theme != 3 {kanekiCached=nil};if theme != 10 {customWall=nil}
-        rgbKeys.removeAll(); suggestions.removeAll(); letterButtons.removeAll(); shiftButtons.removeAll(); lastSuggestionWord=nil; previewHolder = nil;resizeReadout=nil;previewHeight=nil
+        rgbKeys.removeAll(); suggestions.removeAll(); letterButtons.removeAll(); shiftButtons.removeAll(); lastSuggestionWord=nil; previewHolder = nil;editorSegments=nil;editorSlider=nil;editorReadout=nil;editorReset=nil
         surface.backgroundColor = hex(palette.bg);view.backgroundColor=surface.backgroundColor
         updateHeight()
-        if settingsOpen { makeSettings(); return }
+        if settingsOpen {if settingsTab==0 {makeResizeEditor()} else {makeSettings()};return}
         if panel == .clipboard { makeClipboard(); return }
         if panel == .emoji { makeEmoji(); return }
         makeKeyboard(in: surface, preview: false)
@@ -457,6 +466,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let root = UIStackView(); root.axis = .vertical; root.spacing = CGFloat(p.gap); root.distribution = .fill
         root.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(root)
         pinRoot(root,to:holder)
+        if !preview {
         let toolbar = UIStackView(); toolbar.axis = .horizontal; toolbar.spacing = 5; toolbar.alignment = .fill
         toolbar.heightAnchor.constraint(equalToConstant: preview ? 23 : toolbarHeight).isActive = true
         let toolbarItems=[("clipboard","clipboard","Clips"),("settings","gearshape","Settings")]
@@ -493,28 +503,30 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             toolbar.addArrangedSubview(splitButton)
         }
         root.addArrangedSubview(toolbar)
+        }
         if splitActive {
             root.addArrangedSubview(makeSplitKeyboard(preview:preview))
             return
         }
         let keyboard = UIStackView(); keyboard.axis = .vertical; keyboard.spacing = CGFloat(p.gap); keyboard.distribution = .fillEqually
         root.addArrangedSubview(keyboard)
-        let activeRows = preview ? letterRows : rows
+        let keyPage=preview ? editorPage:page
+        let activeRows = rows(for:keyPage)
         for (index, letters) in activeRows.enumerated() {
             var keys = letters.map { ($0, $0, p.keyWidths[$0] ?? 1) }
             if index == 2 {
-                if !arabic || (!preview && page != .letters) { keys.insert(("shift", page == .letters || preview ? "⇧" : (page == .numbers ? "#+=" : "123"), 1.35*(p.keyWidths["shift"] ?? 1)), at: 0) }
-                if arabic && (preview || page == .letters) {keys.append(("spacer","",0.55))}
+                if !arabic || keyPage != .letters { keys.insert(("shift", keyPage == .letters ? "⇧" : (keyPage == .numbers ? "#+=" : "123"), 1.35*(p.keyWidths["shift"] ?? 1)), at: 0) }
+                if arabic && keyPage == .letters {keys.append(("spacer","",0.55))}
                 keys.append(("delete","⌫",1.35*(p.keyWidths["delete"] ?? 1)))
             }
-            let stagger = !arabic && (preview || page == .letters) && index == 1
+            let stagger = !arabic && keyPage == .letters && index == 1
             keyboard.addArrangedSubview(makeRow(keys, split: false, stagger: stagger, preview: preview))
         }
         keyboard.addArrangedSubview(makeRow(fullBottom(preview:preview),split:false,preview:preview))
     }
     private typealias KeyEntry = (String,String,Double)
     private func pageEntry(preview:Bool) -> KeyEntry {
-        ("page",preview || page == .letters || panel == .emoji ? (arabic && arabicDigits ? "١٢٣":"123"):(arabic ? "أبج":"ABC"),1.15)
+        ("page",(preview ? editorPage == .letters : page == .letters || panel == .emoji) ? (arabic && arabicDigits ? "١٢٣":"123"):(arabic ? "أبج":"ABC"),1.15)
     }
     private func emojiEntry(preview:Bool) -> KeyEntry {
         ("emoji",!preview && panel == .emoji ? (arabic ? "أبج":"ABC"):"",1.15)
@@ -584,14 +596,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             bank.semanticContentAttribute = .forceLeftToRight
         }
         pinBanks(left,right,in:holder)
-        let active=preview ? letterRows:rows
+        let keyPage=preview ? editorPage:page
+        let active=rows(for:keyPage)
         for (index,letters) in active.enumerated(){
-            let pivot = !arabic && (preview || page == .letters) && index==2 ? 4 : (letters.count+1)/2
+            let pivot = !arabic && keyPage == .letters && index==2 ? 4 : (letters.count+1)/2
             var l=letters.prefix(pivot).map{($0,$0,p.keyWidths[$0] ?? 1)}
             var r=letters.dropFirst(pivot).map{($0,$0,p.keyWidths[$0] ?? 1)}
             if index==2 {
-                if !arabic || (!preview && page != .letters) {
-                    l.insert(("shift",page == .letters || preview ? "⇧":(page == .numbers ? "#+=":"123"),1.2*(p.keyWidths["shift"] ?? 1)),at:0)
+                if !arabic || keyPage != .letters {
+                    l.insert(("shift",keyPage == .letters ? "⇧":(keyPage == .numbers ? "#+=":"123"),1.2*(p.keyWidths["shift"] ?? 1)),at:0)
                 }
                 r.append(("delete","⌫",1.2*(p.keyWidths["delete"] ?? 1)))
             }
@@ -637,7 +650,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let btn = DuoKey(type: .custom); btn.accessibilityIdentifier = id; btn.touchSlop=CGFloat(profile.gap)/2
         let symbols = ["globe":"globe","emoji":"face.smiling","delete":"delete.left","return":"return","shift": (shifted || caps ? "shift.fill" : "shift")]
         let special = ["page","globe","emoji","comma","return","shift","delete","marks","period"].contains(id)
-        let iconAllowed = (id != "shift" || page == .letters || preview) && !(id == "emoji" && !preview && panel == .emoji)
+        let iconAllowed = (id != "shift" || (preview ? editorPage == .letters : page == .letters)) && !(id == "emoji" && !preview && panel == .emoji)
         let returnLabel: String? = {
             guard id == "return",!preview else{return nil}
             switch textDocumentProxy.returnKeyType {
@@ -651,7 +664,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }()
         if let returnLabel=returnLabel {btn.setTitle(returnLabel,for:.normal)}
         else if let name = symbols[id], iconAllowed {
-            btn.setImage(UIImage(systemName:name,withConfiguration:UIImage.SymbolConfiguration(pointSize:preview ? 13 : 19,weight:.regular)),for:.normal)
+            btn.setImage(UIImage(systemName:name,withConfiguration:UIImage.SymbolConfiguration(pointSize:19,weight:.regular)),for:.normal)
             btn.tintColor=ink
         } else {
             let displayed = (!arabic && (page == .letters || preview) && (shifted || caps) && id.count == 1) ? label.uppercased() : label
@@ -663,14 +676,14 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             btn.accessibilityHint=nativeMenuEnabled ? "Tap for the next keyboard; hold for iOS keyboard choices.":"Tap for the next keyboard."
         }
         btn.setTitleColor(ink, for: .normal)
-        let size = CGFloat(profile.font) * (preview ? 0.66 : 1)
+        let size = CGFloat(profile.font)
         btn.titleLabel?.font = .systemFont(ofSize: size * (special || id == "space" ? 0.72 : 1), weight: .regular)
         btn.titleLabel?.adjustsFontSizeToFitWidth = true; btn.titleLabel?.minimumScaleFactor = 0.5
         btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); btn.setContentHuggingPriority(.defaultLow, for: .horizontal)
         btn.restingColor = (special ? hex(palette.special) : keyFill).withAlphaComponent(artwork == nil ? 1 : CGFloat(keyOpacity))
         btn.downColor = hex(palette.accent).withAlphaComponent(0.68)
         btn.backgroundColor=btn.restingColor
-        btn.layer.cornerRadius = preview ? 6 : 9; btn.layer.borderWidth = theme >= 4 && theme < 10 ? 0.7 : 0
+        btn.layer.cornerRadius = 9; btn.layer.borderWidth = theme >= 4 && theme < 10 ? 0.7 : 0
         btn.layer.borderColor = hex(palette.accent).withAlphaComponent(0.5).cgColor
         btn.layer.shadowOpacity=0
         btn.isUserInteractionEnabled = !preview
@@ -972,7 +985,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         case "period": textDocumentProxy.insertText(arabic ? "،" : ".")
         case "globe": requestSystemKeyboard();return
         case "comma": textDocumentProxy.insertText(arabic ? "،":",")
-        case "settings": settingsOpen = true; selectedKey = arabic ? "ا" : "a"; settingsTab=0; rebuild()
+        case "settings": settingsOpen = true; selectedKey = "space";editorKeyLeft=true;editorMode = .height;editorPage = .letters;settingsTab=0; rebuild()
         case "clipboard": panel = .clipboard; clipMessage=""; rebuild()
         case "emoji":
             if panel == .emoji {panel = .typing;page = .letters}
@@ -1298,105 +1311,200 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let resized=UIGraphicsImageRenderer(size:size,format:format).image{_ in image.draw(in:CGRect(origin:.zero,size:size))}
         if let d=resized.jpegData(compressionQuality:0.84){prefs.set(d,forKey:"customWallpaperV3");customWall=UIImage(data:d);theme=10;persist();rebuild()}
     }
+    private var standardProfile:Profile {
+        landscape ? Profile(height:225,mode:0):(isWide ? Profile(height:285,mode:0):Profile())
+    }
+    private func resetDimensions() {
+        let defaults=standardProfile
+        profile.height=defaults.height;profile.horizontalInset=defaults.horizontalInset
+        profile.mode=defaults.mode;widthPercent=100;leftWidth=94;rightWidth=94
+        if !splitActive && (editorMode == .left || editorMode == .right) {editorMode = .width}
+        settingsTab=0;persist();rebuild()
+    }
+    private func resetKeys() {
+        let defaults=standardProfile
+        profile.keyWidths=[:];profile.space=defaults.space;profile.font=defaults.font;profile.gap=defaults.gap
+        leftSpace=5;rightSpace=5;settingsTab=0;persist();rebuild()
+    }
+    private func resetGeometry() {
+        profile=standardProfile;widthPercent=100;leftWidth=94;rightWidth=94;leftSpace=5;rightSpace=5
+        editorMode = .height;selectedKey="space";editorKeyLeft=true;editorPage = .letters;settingsTab=0
+        persist();rebuild()
+    }
+    private func editorKeyName(_ id:String)->String {
+        ["space":"Spacebar","page":"123 / ABC","globe":"Globe","emoji":"Emoji","marks":"Diacritics","period":"Period","comma":"Comma","return":"Return","shift":"Shift / symbols","delete":"Delete"][id] ?? id
+    }
+    private func editorValue()->Double {
+        switch editorMode {
+        case .height:return profile.height
+        case .width:return widthPercent
+        case .left:return leftWidth
+        case .right:return rightWidth
+        case .keys:
+            if selectedKey=="space" {return splitActive ? (editorKeyLeft ? leftSpace:rightSpace):profile.space}
+            return profile.keyWidths[selectedKey] ?? 1
+        }
+    }
+    private func editorRange()->ClosedRange<Float> {
+        switch editorMode {
+        case .height:return 200...400
+        case .width:return 60...100
+        case .left,.right:return 48...100
+        case .keys:return selectedKey=="space" ? (splitActive ? 1...9:2...9):0.6...2
+        }
+    }
+    private func keyIsLeft(_ key:UIButton)->Bool {
+        guard let canvas=resizeCanvas else{return true}
+        return key.convert(key.bounds,to:canvas).midX<canvas.bounds.midX
+    }
+    private func updateEditorChrome() {
+        guard let slider=editorSlider,let label=editorReadout else{return}
+        let r=editorRange();slider.minimumValue=r.lowerBound;slider.maximumValue=r.upperBound
+        let value=editorValue()
+        if !slider.isTracking {slider.value=Float(value)}
+        switch editorMode {
+        case .height:label.text="Height \(Int(value.rounded())) pt"
+        case .width:label.text="Width \(Int(value.rounded()))%"
+        case .left:label.text="Left half \(Int(value.rounded()))%"
+        case .right:label.text="Right half \(Int(value.rounded()))%"
+        case .keys:
+            let key=resizeKeys.first{ k in k.accessibilityIdentifier==selectedKey && (selectedKey != "space" || !splitActive || keyIsLeft(k)==editorKeyLeft)}
+            let suffix=selectedKey=="space" && splitActive ? (editorKeyLeft ? " L":" R"):""
+            label.text=editorKeyName(selectedKey)+suffix+" · "+(key.map{"\(Int($0.bounds.width)) pt"} ?? "resize")
+        }
+        editorReset?.setTitle(editorMode == .keys ? "Reset key":"Reset",for:.normal)
+        editorSegments?.selectedSegmentIndex=editorMode.rawValue
+    }
+    private func highlightEditorKey() {
+        for key in resizeKeys {
+            guard let id=key.accessibilityIdentifier else{continue}
+            let selected=editorMode == .keys && id==selectedKey && (id != "space" || !splitActive || keyIsLeft(key)==editorKeyLeft)
+            key.layer.borderWidth=selected ? 2.5:(theme>=4 && theme<10 ? 0.7:0)
+            key.layer.borderColor=hex(palette.accent).cgColor
+            key.backgroundColor=selected ? hex(palette.accent).withAlphaComponent(0.55):((key as? DuoKey)?.restingColor ?? keyFill)
+        }
+    }
     private func refreshPreview() {
         guard let holder=previewHolder else{return}
         stopRGB();rgbKeys.removeAll();resizeKeys.removeAll()
-        holder.subviews.forEach{$0.removeFromSuperview()}
-        holder.backgroundColor=hex(palette.bg)
-        let maxHeight=max(76,(resizeCanvas?.bounds.height ?? 150)-10)
-        previewHeight?.constant=min(maxHeight,max(76,CGFloat(profile.height)*0.48))
-        makeKeyboard(in:holder,preview:true)
-        resizeCanvas?.layoutIfNeeded();holder.layoutIfNeeded()
-        if let canvas=resizeCanvas {updateResizeGrips(in:canvas)}
-        startRGB()
+        holder.subviews.forEach{$0.removeFromSuperview()};holder.backgroundColor=hex(palette.bg)
+        makeKeyboard(in:holder,preview:true);surface.layoutIfNeeded();holder.layoutIfNeeded()
+        highlightEditorKey();updateEditorChrome()
     }
-    private func updateResizeGrips(in canvas:UIView) {
-        resizeGrips.forEach{$0.removeFromSuperview()};resizeGrips.removeAll()
-        guard let holder=previewHolder,holder.bounds.width>20,holder.bounds.height>30 else{return}
-        let f=holder.convert(holder.bounds,to:canvas)
-        let effective=max(40,f.width*CGFloat(widthPercent/100)-CGFloat(profile.horizontalInset*2))
-        let minX=f.midX-effective/2,maxX=f.midX+effective/2
-        func grip(_ name:String,_ title:String,_ rect:CGRect) {
-            let label=UILabel(frame:rect);label.text=title;label.textAlignment = .center
-            label.font = .systemFont(ofSize:13,weight:.bold);label.textColor=hex(palette.bg)
-            label.backgroundColor=hex(palette.accent);label.layer.cornerRadius=6;label.clipsToBounds=true
-            label.accessibilityIdentifier=name;label.isUserInteractionEnabled=false
-            canvas.addSubview(label);resizeGrips.append(label)
-        }
-        grip("height","↕",CGRect(x:f.midX-21,y:max(0,f.minY-4),width:42,height:18))
-        grip("width-left","↔",CGRect(x:max(0,minX),y:f.midY-12,width:20,height:24))
-        grip("width-right","↔",CGRect(x:min(canvas.bounds.width-20,maxX-20),y:f.midY-12,width:20,height:24))
-        if splitActive {
-            let l=minX+effective*CGFloat(leftWidth/200)-4
-            let r=maxX-effective*CGFloat(rightWidth/200)+4
-            grip("left-bank","↔",CGRect(x:max(minX,l-13),y:f.midY-12,width:13,height:24))
-            grip("right-bank","↔",CGRect(x:min(maxX-13,r),y:f.midY-12,width:13,height:24))
-        }
-        resizeReadout?.text="\(Int(widthPercent))% wide · \(Int(profile.height)) pt tall · drag a key"
-    }
-    @objc private func dragResize(_ gesture:UIPanGestureRecognizer) {
-        guard let canvas=resizeCanvas,let holder=previewHolder else{return}
-        let point=gesture.location(in:canvas),delta=gesture.translation(in:canvas)
-        if gesture.state == .began {
-            resizeTarget=nil;resizeSign=1
-            let start=CGPoint(x:point.x-delta.x,y:point.y-delta.y)
-            if let grip=resizeGrips.first(where:{$0.frame.insetBy(dx:-5,dy:-4).contains(start)}) {
-                switch grip.accessibilityIdentifier {
-                case "height":resizeTarget = .height;resizeInitial=profile.height
-                case "width-left":resizeTarget = .width;resizeInitial=widthPercent;resizeSign = -1
-                case "width-right":resizeTarget = .width;resizeInitial=widthPercent
-                case "left-bank":resizeTarget = .leftBank;resizeInitial=leftWidth
-                case "right-bank":resizeTarget = .rightBank;resizeInitial=rightWidth;resizeSign = -1
-                default:break
-                }
-            } else if let key=resizeKeys.first(where:{$0.convert($0.bounds,to:canvas).contains(start)}),let id=key.accessibilityIdentifier {
-                let isLeft=key.convert(key.bounds,to:canvas).midX<holder.convert(holder.bounds,to:canvas).midX
-                resizeTarget = .key(id,isLeft)
-                if id=="space" {resizeInitial=splitActive ? (isLeft ? leftSpace:rightSpace):profile.space}
-                else {resizeInitial=profile.keyWidths[id] ?? 1}
-                if splitActive && id=="space" && !isLeft {resizeSign = -1}
-            }
-            return
-        }
-        guard let target=resizeTarget else{return}
-        if gesture.state == .changed || gesture.state == .ended {
-            let scale=max(120,holder.bounds.width)
-            let dx=Double(delta.x)*resizeSign
-            switch target {
-            case .height:profile.height=bounded(resizeInitial-Double(delta.y)*2,200,400,265)
-            case .width:widthPercent=bounded(resizeInitial+dx/Double(scale)*200,60,100,100)
-            case .leftBank:leftWidth=bounded(resizeInitial+dx/Double(scale)*200,48,100,94)
-            case .rightBank:rightWidth=bounded(resizeInitial+dx/Double(scale)*200,48,100,94)
-            case .key(let id,let left):
-                if id=="space" {
-                    let value=bounded(resizeInitial+dx/22,splitActive ? 1:2,9,5)
-                    if splitActive {if left {leftSpace=value}else{rightSpace=value}}else{profile.space=value}
-                } else {profile.keyWidths[id]=bounded(resizeInitial+dx/35,0.6,2,1)}
-            }
+    private func setEditorValue(_ raw:Double) {
+        let range=editorRange(),value=bounded(raw,Double(range.lowerBound),Double(range.upperBound),editorValue())
+        switch editorMode {
+        case .height:profile.height=value.rounded();updateHeight();updateEditorChrome()
+        case .width:widthPercent=value.rounded();queuePreview()
+        case .left:leftWidth=value.rounded();queuePreview()
+        case .right:rightWidth=value.rounded();queuePreview()
+        case .keys:
+            if selectedKey=="space" {
+                if splitActive {if editorKeyLeft {leftSpace=value}else{rightSpace=value}}
+                else {profile.space=value}
+            } else {profile.keyWidths[selectedKey]=value}
             queuePreview()
         }
-        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
-            resizeTarget=nil;persist();queuePreview()
+    }
+    private func resetEditorSelection() {
+        switch editorMode {
+        case .height:profile.height=standardProfile.height;updateHeight()
+        case .width:widthPercent=100;profile.horizontalInset=0
+        case .left:leftWidth=94
+        case .right:rightWidth=94
+        case .keys:
+            if selectedKey=="space" {
+                if splitActive {if editorKeyLeft {leftSpace=5}else{rightSpace=5}}
+                else {profile.space=standardProfile.space}
+            } else {profile.keyWidths.removeValue(forKey:selectedKey)}
+        }
+        persist();refreshPreview()
+    }
+    private func selectEditorKey(at point:CGPoint)->UIButton? {
+        guard let canvas=resizeCanvas,let key=resizeKeys.first(where:{$0.convert($0.bounds,to:canvas).contains(point)}),
+              let id=key.accessibilityIdentifier else{return nil}
+        selectedKey=id;editorKeyLeft=keyIsLeft(key);editorMode = .keys
+        updateEditorChrome();highlightEditorKey()
+        return key
+    }
+    @objc private func tapEditor(_ gesture:UITapGestureRecognizer) {
+        guard let canvas=resizeCanvas,gesture.state == .ended else{return}
+        _=selectEditorKey(at:gesture.location(in:canvas))
+    }
+    @objc private func dragEditor(_ gesture:UIPanGestureRecognizer) {
+        guard let canvas=resizeCanvas else{return}
+        let point=gesture.location(in:canvas),delta=gesture.translation(in:canvas)
+        if gesture.state == .began {
+            let start=CGPoint(x:point.x-delta.x,y:point.y-delta.y)
+            guard let key=selectEditorKey(at:start) else{draggingKey=false;return}
+            draggingKey=true;resizeInitial=editorValue();dragKeyWidth=max(20,key.bounds.width)
+        }
+        if draggingKey && (gesture.state == .changed || gesture.state == .ended) {
+            // A rightward drag widens the chosen key; a leftward one narrows it.
+            let fraction=Double(delta.x/dragKeyWidth)
+            setEditorValue(resizeInitial*(1+fraction*1.4))
+        }
+        if gesture.state == .ended || gesture.state == .failed || gesture.state == .cancelled {
+            if draggingKey {persist();queuePreview()};draggingKey=false
         }
     }
-    private func resetGeometry() {
-        profile=landscape ? Profile(height:225,mode:0):(isWide ? Profile(height:285,mode:0):Profile())
-        widthPercent=100;leftWidth=94;rightWidth=94;leftSpace=5;rightSpace=5;persist();rebuild()
+    private func editorButton(_ title:String,_ action:@escaping()->Void)->UIButton {
+        let b=UIButton(type:.system);b.setTitle(title,for:.normal);b.setTitleColor(ink,for:.normal)
+        b.titleLabel?.font = .systemFont(ofSize:12,weight:.semibold);b.titleLabel?.adjustsFontSizeToFitWidth=true
+        b.backgroundColor=hex(palette.special);b.layer.cornerRadius=7
+        b.addAction(UIAction{_ in action()},for:.touchUpInside);return b
+    }
+    private func makeResizeEditor() {
+        let root=UIStackView();root.axis = .vertical;root.spacing=3;root.semanticContentAttribute = .forceLeftToRight
+        root.translatesAutoresizingMaskIntoConstraints=false;surface.addSubview(root)
+        NSLayoutConstraint.activate([root.topAnchor.constraint(equalTo:surface.topAnchor,constant:2),root.bottomAnchor.constraint(equalTo:surface.bottomAnchor,constant:-2),root.leftAnchor.constraint(equalTo:surface.leftAnchor,constant:2),root.rightAnchor.constraint(equalTo:surface.rightAnchor,constant:-2)])
+        let header=UIStackView();header.axis = .horizontal;header.spacing=4;header.distribution = .fillEqually
+        header.addArrangedSubview(editorButton("Done"){[weak self] in self?.persist();self?.settingsOpen=false;self?.panel = .typing;self?.page = .letters;self?.rebuild()})
+        header.addArrangedSubview(editorButton("Reset all"){[weak self] in self?.resetGeometry()})
+        header.addArrangedSubview(editorButton("Options"){[weak self] in self?.settingsTab=1;self?.rebuild()})
+        if isWide {header.addArrangedSubview(editorButton(splitActive ? "Full":"Split"){[weak self] in guard let self=self else{return};self.profile.mode=self.splitActive ? 1:2;self.editorMode = .height;self.persist();self.rebuild()})}
+        header.heightAnchor.constraint(equalToConstant:27).isActive=true;root.addArrangedSubview(header)
+        let modes=UISegmentedControl(items:splitActive ? ["Height","Width","Keys","Left","Right"]:["Height","Width","Keys"])
+        if !splitActive && editorMode.rawValue>2 {editorMode = .width}
+        modes.selectedSegmentIndex=editorMode.rawValue;modes.heightAnchor.constraint(equalToConstant:26).isActive=true
+        modes.addAction(UIAction{[weak self,weak modes] _ in guard let self=self,let modes=modes,let m=EditorMode(rawValue:modes.selectedSegmentIndex) else{return};self.editorMode=m;self.highlightEditorKey();self.updateEditorChrome()},for:.valueChanged)
+        root.addArrangedSubview(modes);editorSegments=modes
+        let controls=UIStackView();controls.axis = .horizontal;controls.spacing=4;controls.alignment = .center
+        let readout=UILabel();readout.font = .systemFont(ofSize:11,weight:.medium);readout.textColor=ink;readout.adjustsFontSizeToFitWidth=true;readout.minimumScaleFactor=0.65
+        readout.widthAnchor.constraint(equalToConstant:isWide ? 125:90).isActive=true;controls.addArrangedSubview(readout);editorReadout=readout
+        let slider=UISlider();slider.minimumTrackTintColor=hex(palette.accent);slider.accessibilityLabel="Resize selected item";slider.isContinuous=true
+        slider.addAction(UIAction{[weak self,weak slider] _ in guard let self=self,let slider=slider else{return};self.setEditorValue(Double(slider.value))},for:.valueChanged)
+        slider.addAction(UIAction{[weak self] _ in self?.persist();self?.updateEditorChrome()},for:[.touchUpInside,.touchUpOutside,.touchCancel])
+        controls.addArrangedSubview(slider);editorSlider=slider
+        let reset=editorButton("Reset"){[weak self] in self?.resetEditorSelection()};reset.widthAnchor.constraint(equalToConstant:54).isActive=true;controls.addArrangedSubview(reset);editorReset=reset
+        let switchPage=editorButton(editorPage == .letters ? "123":editorPage == .numbers ? "#+=" : "ABC"){[weak self] in
+            guard let self=self else{return}
+            self.editorPage=self.editorPage == .letters ? .numbers : (self.editorPage == .numbers ? .symbols:.letters)
+            self.rebuild()
+        }
+        switchPage.widthAnchor.constraint(equalToConstant:39).isActive=true;controls.addArrangedSubview(switchPage)
+        controls.heightAnchor.constraint(equalToConstant:29).isActive=true;root.addArrangedSubview(controls)
+        // This canvas occupies the actual typing-key area, not a scaled thumbnail.
+        let canvas=UIView();canvas.clipsToBounds=true;root.addArrangedSubview(canvas);resizeCanvas=canvas;previewHolder=canvas
+        let tap=UITapGestureRecognizer(target:self,action:#selector(tapEditor(_:)));canvas.addGestureRecognizer(tap)
+        let drag=UIPanGestureRecognizer(target:self,action:#selector(dragEditor(_:)));drag.maximumNumberOfTouches=1;canvas.addGestureRecognizer(drag);tap.require(toFail:drag)
+        updateEditorChrome()
+        DispatchQueue.main.async{[weak self,weak canvas] in guard let self=self,let canvas=canvas,self.resizeCanvas===canvas else{return};self.surface.layoutIfNeeded();self.refreshPreview()}
     }
     private func makeSettings() {
         let outer=UIStackView();outer.axis = .vertical;outer.spacing=4
         outer.translatesAutoresizingMaskIntoConstraints=false;outer.semanticContentAttribute = .forceLeftToRight;surface.addSubview(outer)
         NSLayoutConstraint.activate([outer.topAnchor.constraint(equalTo:surface.topAnchor,constant:4),outer.bottomAnchor.constraint(equalTo:surface.bottomAnchor,constant:-4),outer.leftAnchor.constraint(equalTo:surface.leftAnchor,constant:6),outer.rightAnchor.constraint(equalTo:surface.rightAnchor,constant:-6)])
         let header=UIStackView();header.axis = .horizontal;header.spacing=7
-        let done=toolButton("checkmark",label:"Done"){[weak self] in self?.persist();self?.settingsOpen=false;self?.panel = .typing;self?.rebuild()}
+        let done=toolButton("checkmark",label:"Done"){[weak self] in self?.persist();self?.settingsOpen=false;self?.panel = .typing;self?.page = .letters;self?.rebuild()}
         done.widthAnchor.constraint(equalToConstant:44).isActive=true
         let title=UILabel();title.text=landscape ? "Landscape" : (isWide ? "Inner display":"Cover display")
         title.font = .systemFont(ofSize:15,weight:.semibold);title.textColor=ink;title.textAlignment = .center
-        let reset=toolButton("arrow.counterclockwise",label:"Reset this display"){[weak self] in self?.resetGeometry()};reset.widthAnchor.constraint(equalToConstant:36).isActive=true
+        let reset=editorButton("Reset all"){[weak self] in self?.resetGeometry()};reset.widthAnchor.constraint(equalToConstant:72).isActive=true
         header.addArrangedSubview(done);header.addArrangedSubview(title);header.addArrangedSubview(reset)
         header.heightAnchor.constraint(equalToConstant:30).isActive=true;outer.addArrangedSubview(header)
         let tabs=UIStackView();tabs.axis = .horizontal;tabs.distribution = .fillEqually;tabs.spacing=3
-        for (index,name) in ["Resize","Keys","Split","Themes","Typing"].enumerated() {
+        for (index,name) in ["Resize","Options","Split","Themes","Typing"].enumerated() {
             let b=UIButton(type:.system);b.setTitle(name,for:.normal);b.setTitleColor(ink,for:.normal)
             b.titleLabel?.font = .systemFont(ofSize:12,weight:.semibold);b.titleLabel?.adjustsFontSizeToFitWidth=true
             b.layer.cornerRadius=7;b.backgroundColor=index==settingsTab ? hex(palette.accent).withAlphaComponent(0.36):hex(palette.special)
@@ -1404,29 +1512,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             b.addAction(UIAction{[weak self] _ in self?.settingsTab=index;self?.rebuild()},for:.touchUpInside);tabs.addArrangedSubview(b)
         }
         tabs.heightAnchor.constraint(equalToConstant:30).isActive=true;outer.addArrangedSubview(tabs)
-        if settingsTab==0 {
-            let mode=UISegmentedControl(items:isWide ? ["Full","Split"]:["Full"])
-            mode.selectedSegmentIndex=splitActive ? 1:0
-            mode.addAction(UIAction{[weak self,weak mode] _ in guard let self=self,let mode=mode else{return};self.profile.mode=mode.selectedSegmentIndex==1 ? 2:1;self.queuePreview()},for:.valueChanged)
-            mode.heightAnchor.constraint(equalToConstant:28).isActive=true;outer.addArrangedSubview(mode)
-            let canvas=UIView();canvas.clipsToBounds=true;canvas.layer.cornerRadius=10;canvas.backgroundColor=hex(palette.special).withAlphaComponent(0.35)
-            outer.addArrangedSubview(canvas);resizeCanvas=canvas
-            let holder=UIView();holder.clipsToBounds=true;holder.layer.cornerRadius=8;holder.translatesAutoresizingMaskIntoConstraints=false
-            canvas.addSubview(holder);previewHolder=holder
-            NSLayoutConstraint.activate([holder.leftAnchor.constraint(equalTo:canvas.leftAnchor),holder.rightAnchor.constraint(equalTo:canvas.rightAnchor),holder.bottomAnchor.constraint(equalTo:canvas.bottomAnchor,constant:-2),holder.topAnchor.constraint(greaterThanOrEqualTo:canvas.topAnchor,constant:4)])
-            previewHeight=holder.heightAnchor.constraint(equalToConstant:110);previewHeight?.priority = .defaultHigh;previewHeight?.isActive=true
-            let readout=UILabel();readout.font = .systemFont(ofSize:10,weight:.medium);readout.textColor=ink;readout.textAlignment = .center;readout.adjustsFontSizeToFitWidth=true
-            readout.text="Drag the grips or any key";readout.heightAnchor.constraint(equalToConstant:16).isActive=true;outer.addArrangedSubview(readout);resizeReadout=readout
-            let drag=UIPanGestureRecognizer(target:self,action:#selector(dragResize(_:)));drag.maximumNumberOfTouches=1;canvas.addGestureRecognizer(drag)
-            DispatchQueue.main.async{[weak self,weak canvas] in guard let self=self,let canvas=canvas,self.resizeCanvas===canvas else{return};self.surface.layoutIfNeeded();self.refreshPreview()}
-            return
-        }
         let content=scrollColumn(in:outer)
         func label(_ title:String)->UILabel { let l=UILabel();l.text=title;l.textColor=ink;l.font = .systemFont(ofSize:13,weight:.medium);l.numberOfLines=0;return l }
         func slider(_ name:String,_ range:ClosedRange<Float>,_ current:Double,_ changed:@escaping(Double)->Void){
             let row=UIStackView();row.axis = .vertical;row.spacing=1
             let caption=label(name+"   "+String(format:"%.1f",current));let slide=UISlider();slide.minimumValue=range.lowerBound;slide.maximumValue=range.upperBound;slide.value=Float(current);slide.accessibilityLabel=name;slide.minimumTrackTintColor=hex(palette.accent)
-            slide.addAction(UIAction{[weak self,weak slide] _ in guard let slide=slide else{return};caption.text=name+"   "+String(format:"%.1f",slide.value);changed(Double(slide.value));self?.queuePreview()},for:.valueChanged)
+            slide.addAction(UIAction{[weak self,weak slide] _ in guard let slide=slide else{return};caption.text=name+"   "+String(format:"%.1f",slide.value);changed(Double(slide.value));self?.queuePersist()},for:.valueChanged)
             row.addArrangedSubview(caption);row.addArrangedSubview(slide);content.addArrangedSubview(row)
         }
         func segment(_ name:String,_ labels:[String],_ index:Int,_ changed:@escaping(Int)->Void){
@@ -1436,14 +1527,13 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         switch settingsTab {
         case 0: break
         case 1:
+            content.addArrangedSubview(actionButton("Reset keyboard dimensions"){[weak self] in self?.resetDimensions()})
+            content.addArrangedSubview(actionButton("Reset all keys"){[weak self] in self?.resetKeys()})
+            content.addArrangedSubview(actionButton("Reset keyboard and keys to standard"){[weak self] in self?.resetGeometry()})
             slider("Key spacing (pt)",1...10,profile.gap){[weak self] in self?.profile.gap=$0}
             slider("Side margin (pt)",0...18,profile.horizontalInset){[weak self] in self?.profile.horizontalInset=$0}
             slider("Letter size (pt)",14...34,profile.font){[weak self] in self?.profile.font=$0}
             slider("Spacebar width (relative)",2...9,profile.space){[weak self] in self?.profile.space=$0}
-            let key=actionButton("Choose key: "+selectedKey){}
-            let adjustable=letterRows.flatMap{$0}+["page","globe","emoji","comma","marks","period","return","shift","delete"]
-            key.menu=UIMenu(children:adjustable.map{ k in UIAction(title:k){[weak self] _ in self?.selectedKey=k;self?.rebuild()} });key.showsMenuAsPrimaryAction=true;content.addArrangedSubview(key)
-            slider("Width of "+selectedKey,0.6...2,profile.keyWidths[selectedKey] ?? 1){[weak self] v in guard let self=self else{return};self.profile.keyWidths[self.selectedKey]=v}
         case 2:
             if !isWide {
                 content.addArrangedSubview(label("Unfold Mikey to adjust the two thumb banks on the wide display."))
