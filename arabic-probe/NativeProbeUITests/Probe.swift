@@ -8,6 +8,17 @@ final class Probe:XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout:15),"APP: "+app.debugDescription)
         field.tap()
         let keyboard=app.keyboards.firstMatch
+        // Dismiss system QuickPath introductory overlay before querying keys.
+        sleep(2)
+        let intro=app.buttons["Continue"]
+        if intro.exists { intro.tap() }
+        else {
+            let first=keyboard.keys["ض"]
+            if first.exists && !first.isHittable {
+                app.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.949)).tap()
+            }
+        }
+        sleep(1)
         XCTAssertTrue(keyboard.waitForExistence(timeout:15))
         if !keyboard.keys["ا"].exists {
             print("INITIAL KEYBOARD",keyboard.debugDescription)
@@ -34,7 +45,7 @@ final class Probe:XCTestCase {
                 }
             } else {
                 let target=keyboard.keys[key]
-                if target.exists {target.press(forDuration:1.65)}
+                if target.exists { XCTAssertTrue(target.isHittable,"Key obstructed: "+key); target.press(forDuration:1.3)}
                 else {print("KEY MISSING",key);sleep(1)}
             }
             usleep(250_000)
