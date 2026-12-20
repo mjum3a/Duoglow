@@ -166,6 +166,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var alternativeButtons:[UIButton]=[]
     private var alternativeValues:[String]=[]
     private var alternativeSelection:Int?
+    private var alternativeDefault:Int=0
+    private var alternativeAnchor:CGRect = .zero
+    private var alternativeStart:CGPoint = .zero
+    private var alternativeKeyID:String?
+    private var alternativeDragging=false
+    private var swipeSuspendedForAlternatives=false
     private var letterButtons:[UIButton]=[]
     private var shiftButtons:[UIButton]=[]
     private let feedback = UIImpactFeedbackGenerator(style:.light)
@@ -656,7 +662,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func bottomSideKeys(preview:Bool) -> ([KeyEntry],[KeyEntry]) {
         let left:[KeyEntry]=[pageEntry(preview:preview),("globe","",0.95),emojiEntry(preview:preview)]
-        let punctuation:KeyEntry=arabic ? ("marks","◌َ",0.9):("period",".",0.9)
+        let punctuation:KeyEntry=arabic ? ("marks","◌ً",0.9):("period",".",0.9)
         let second:KeyEntry
         if !preview && page == .letters && inputType == .emailAddress {second=("@","@",1.1)}
         else if !preview && page == .letters && inputType == .URL {second=("/","/",1.1)}
@@ -792,9 +798,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             btn.tintColor=ink
         } else {
             let displayed = (!arabic && (page == .letters || preview) && (shifted || caps) && id.count == 1) ? label.uppercased() : label
-            btn.setTitle(displayed, for: .normal)
+            btn.setTitle(alternateDisplay(displayed), for: .normal)
         }
         btn.accessibilityLabel = id == "emoji" && !preview && panel == .emoji ? "Back to "+(arabic ? "Arabic":"English") : ["globe":"Next enabled keyboard","emoji":"Emoji keyboard","marks":"Arabic diacritics","period":"Period","delete":"Delete","return":"Return","shift":"Shift or symbols","space":"Space","comma":"Comma","page":"Numbers or letters"][id] ?? label
+        if !preview && alternateOptions(for:id) != nil {btn.accessibilityHint=id=="marks" ? "Tap for all Arabic marks, or hold and slide.":"Hold and slide for alternative characters."}
         if id == "globe" {
             btn.accessibilityValue=arabic ? "العربية":"English"
             btn.accessibilityHint=nativeMenuEnabled ? "Tap for the next keyboard; hold for iOS keyboard choices.":"Tap for the next keyboard."
@@ -831,9 +838,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         if !preview && id == "space" {
             let hold = UILongPressGestureRecognizer(target:self,action:#selector(spacePan(_:)));hold.minimumPressDuration=0.28;hold.allowableMovement=10;btn.addGestureRecognizer(hold)
         }
-        if !preview, page == .letters, alternates[id] != nil {
+        if !preview, panel == .typing, alternateOptions(for:id) != nil {
             let hold=UILongPressGestureRecognizer(target:self,action:#selector(holdAlternative(_:)))
-            hold.minimumPressDuration=0.42
+            hold.minimumPressDuration=0.36;hold.allowableMovement=13;hold.cancelsTouchesInView=true
             btn.addGestureRecognizer(hold)
         }
         if preview {
@@ -845,8 +852,42 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
         rgbKeys.append(btn); return btn
     }
-    private var alternates: [String:[String]] {
-        ["period":[".","…","·","。"],"comma":[",",";","?",":"],"ا":["أ","إ","آ","ٱ","ٰ"],"ء":["ء","ئ","ؤ","أ","إ"],"ى":["ى","ي","ئ"],"ة":["ة","ه"],"ي":["ى","ئ"],"ه":["ة"],"و":["ؤ"],"ل":["لا","لأ","لإ","لآ"],"د":["ذ"],"ت":["ة"],"ر":["ز"],"س":["ش"],"ص":["ض"],"ط":["ظ"],"ح":["ج","خ"],"ع":["غ"],"a":["á","à","â","ä","æ"],"e":["é","è","ê","ë"],"i":["í","ì","î","ï"],"o":["ó","ò","ô","ö"],"u":["ú","ù","û","ü"],"n":["ñ"],"c":["ç"]]
+    // Character alternatives are stored in physical left-to-right order.
+    // The original letter remains available and is the initial selection.
+    // Diacritics are raw combining scalars, not dotted-circle strings.
+    private static let arabicDiacritics=["\u{0653}","\u{0670}","ـ","\u{0652}","\u{0650}","\u{064F}","\u{0651}","\u{064B}","\u{064E}","\u{064D}","\u{064C}"]
+    private static let arabicLetters:[String:[String]]=[
+        "ا":["آ","إ","أ","ٱ","ا"], "ى":["ئ","ى"], "ي":["ى","ئ","ي"],
+        "و":["ؤ","و"], "ء":["ئ","ؤ","ء"], "ه":["ة","ه"], "ة":["ه","ة"],
+        "ب":["پ","ب"], "ج":["چ","ج"], "ف":["ڤ","ف"], "ق":["ڨ","ق"],
+        "ز":["ژ","ز"], "ك":["گ","ک","ك"], "ل":["لآ","لإ","لأ","لا","ل"]
+    ]
+    private func alternateDisplay(_ value:String)->String {
+        guard let scalar=value.unicodeScalars.first,value.unicodeScalars.count==1,
+              (0x064B...0x065F).contains(scalar.value) || scalar.value==0x0670 else{return value}
+        return "◌"+value
+    }
+    private func alternateOptions(for id:String)->(values:[String],base:String)? {
+        if arabic {
+            if id=="marks" {return (Self.arabicDiacritics,"\u{064E}")}
+            if let values=Self.arabicLetters[id], page == .letters {return (values,id)}
+            if id=="comma" || id=="،" {return (["؟","؛","!",":","،"],"،")}
+            if id=="period" {return (["…","٫","."],".")}
+            if id=="؟" {return (["!","?","؟"],"؟")}
+            if id=="؛" {return ([";",":","؛"],"؛")}
+            let eastern=Array("٠١٢٣٤٥٦٧٨٩").map(String.init),western=Array("0123456789").map(String.init)
+            if let i=eastern.firstIndex(of:id) {return ([western[i],id],id)}
+            if let i=western.firstIndex(of:id) {return ([eastern[i],id],id)}
+            return nil
+        }
+        let map:[String:[String]]=[
+            "period":[".","…","·","。"],"comma":[",",";","?",":"],
+            "a":["a","á","à","â","ä","æ","ã","å"],"e":["e","é","è","ê","ë","ē","ė","ę"],
+            "i":["i","í","ì","î","ï","ī"],"o":["o","ó","ò","ô","ö","œ","õ","ø"],
+            "u":["u","ú","ù","û","ü","ū"],"n":["n","ñ","ń"],"c":["c","ç","ć"]]
+        guard let values=map[id],page == .letters else{return nil}
+        let base=id=="period" ? ".":id=="comma" ? ",":id
+        return (values,base)
     }
     // Use UIKit’s own input-mode selector, not a second in-keyboard menu.
     @objc private func nativeGlobe(_ sender:UIButton,event:UIEvent) {
@@ -901,7 +942,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool {
         if gestureRecognizer === swipePan {
-            guard swipeEnabled,keyboardVisible,!trackpadActive,!shiftDragActive,!settingsOpen,panel == .typing,page == .letters,!switchingSystemKeyboard,!nativeMenuActive else{return false}
+            guard swipeEnabled,keyboardVisible,alternativeView==nil,!trackpadActive,!shiftDragActive,!settingsOpen,panel == .typing,page == .letters,!switchingSystemKeyboard,!nativeMenuActive else{return false}
             guard let key=touch.view as? DuoKey,swipeKeys.contains(where:{$0===key}) else{return false}
             return true
         }
@@ -923,7 +964,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         CATransaction.begin();CATransaction.setDisableActions(true);swipeTrail?.path=path.cgPath;CATransaction.commit()
     }
     @objc private func trackSwipe(_ g:DuoSwipeGesture) {
-        guard keyboardVisible,!trackpadActive,!shiftDragActive,!settingsOpen,!switchingSystemKeyboard else{clearSwipe();return}
+        guard keyboardVisible,alternativeView==nil,!trackpadActive,!shiftDragActive,!settingsOpen,!switchingSystemKeyboard else{clearSwipe();return}
         switch g.state {
         case .began:
             closeKeyPopup();closeAlternates();cancelInputWork();clearSwipe()
@@ -1022,48 +1063,109 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func closeAlternates() {
         alternativeView?.removeFromSuperview();alternativeView=nil
         alternativeButtons.removeAll();alternativeValues.removeAll();alternativeSelection=nil
+        alternativeKeyID=nil;alternativeDragging=false
+        if swipeSuspendedForAlternatives {swipeSuspendedForAlternatives=false;swipePan?.isEnabled=true}
+    }
+    private func highlightAlternative(_ index:Int?) {
+        guard alternativeSelection != index else{return}
+        alternativeSelection=index
+        for (i,b) in alternativeButtons.enumerated(){
+            let selected=i==index
+            b.backgroundColor=selected ? hex(palette.accent).withAlphaComponent(0.80):.clear
+            b.setTitleColor(selected ? hex(palette.bg):ink,for:.normal)
+            b.accessibilityTraits=selected ? [.button,.selected]:.button
+        }
+    }
+    private func openAlternates(for key:UIButton,id:String,touch:CGPoint?,dragging:Bool) {
+        guard keyboardVisible,!settingsOpen,!trackpadActive,!nativeMenuActive,!switchingSystemKeyboard,
+              let entry=alternateOptions(for:id),surface.bounds.width>48,surface.bounds.height>65 else{return}
+        closeKeyPopup();closeAlternates();clearSwipe()
+        let anchor=key.convert(key.bounds,to:surface)
+        var values=(!arabic && (caps || shifted)) ? entry.values.map{$0.uppercased()}:entry.values
+        let base=(!arabic && (caps || shifted)) ? entry.base.uppercased():entry.base
+        var index=values.firstIndex(of:base) ?? 0
+        let count=values.count
+        let cellWidth=min(48,max(25,anchor.width*1.05))
+        let width=id=="marks" ? min(surface.bounds.width-8,560):min(surface.bounds.width-8,CGFloat(count)*cellWidth+12)
+        let height=min(64,max(45,anchor.height*1.22))
+        let cell=(width-12)/CGFloat(count)
+        // When a letter is close to a display edge, extend towards the free
+        // side so the ordinary letter remains under the starting finger.
+        if id != "marks" && count>1 {
+            let desired=anchor.midX-6-(CGFloat(index)+0.5)*cell
+            let reversedIndex=count-1-index
+            let reversedX=anchor.midX-6-(CGFloat(reversedIndex)+0.5)*cell
+            let penalty:(CGFloat)->CGFloat={x in max(0,4-x)+max(0,x+width-self.surface.bounds.width+4)}
+            if penalty(reversedX)<penalty(desired) {values.reverse();index=reversedIndex}
+        }
+        let x=max(4,min(anchor.midX-6-(CGFloat(index)+0.5)*cell,surface.bounds.width-width-4))
+        let y=max(2,min(anchor.minY-height-5,surface.bounds.height-height-2))
+        let popup=UIView(frame:CGRect(x:x,y:y,width:width,height:height))
+        popup.backgroundColor=hex(palette.special);popup.layer.cornerRadius=13
+        popup.layer.borderWidth=1;popup.layer.borderColor=hex(palette.accent).withAlphaComponent(0.6).cgColor
+        popup.clipsToBounds=true
+        let row=UIStackView(frame:popup.bounds.insetBy(dx:6,dy:5))
+        row.autoresizingMask=[.flexibleWidth,.flexibleHeight];row.axis = .horizontal
+        row.semanticContentAttribute = .forceLeftToRight;row.distribution = .fillEqually;row.spacing=1
+        alternativeValues=values;alternativeDefault=index;alternativeAnchor=anchor
+        alternativeStart=touch ?? CGPoint(x:anchor.midX,y:anchor.midY)
+        alternativeKeyID=id;alternativeDragging=dragging
+        for (i,value) in values.enumerated() {
+            let b=UIButton(type:.system);b.setTitle(alternateDisplay(value),for:.normal);b.setTitleColor(ink,for:.normal)
+            b.titleLabel?.font = .systemFont(ofSize:id=="marks" ? min(26,max(18,cell*0.85)):min(28,max(19,cell*0.76)))
+            b.titleLabel?.adjustsFontSizeToFitWidth=true;b.titleLabel?.minimumScaleFactor=0.55
+            b.layer.cornerRadius=7;b.accessibilityLabel=alternateDisplay(value)
+            b.addAction(UIAction{[weak self] _ in self?.commitAlternative(i)},for:.touchUpInside)
+            row.addArrangedSubview(b);alternativeButtons.append(b)
+        }
+        popup.addSubview(row);surface.addSubview(popup);alternativeView=popup
+        highlightAlternative(index)
+        // Once the long-press wins, its horizontal movement belongs to the
+        // picker, not to word-swipe recognition.
+        if swipePan?.isEnabled == true {swipeSuspendedForAlternatives=true;swipePan?.isEnabled=false}
+    }
+    private func updateAlternativeSelection(at point:CGPoint) {
+        guard let popup=alternativeView,!alternativeButtons.isEmpty else{return}
+        let dx=point.x-alternativeStart.x,dy=point.y-alternativeStart.y
+        if hypot(dx,dy)<5 {highlightAlternative(alternativeDefault);return}
+        let frame=popup.frame
+        // Support sliding left/right directly on the original key row as well
+        // as moving upwards into the options. Never require the user to lift.
+        if point.y < frame.minY-36 || point.y > alternativeAnchor.maxY+24 {
+            highlightAlternative(nil);return
+        }
+        let cell=(frame.width-12)/CGFloat(alternativeButtons.count)
+        guard cell>0 else{return}
+        let localX:CGFloat
+        if point.y<=frame.maxY+4 {localX=point.x-frame.minX-6}
+        else {localX=(CGFloat(alternativeDefault)+0.5)*cell+dx}
+        if localX < -cell*0.85 || localX > frame.width-12+cell*0.85 {
+            highlightAlternative(nil);return
+        }
+        let index=min(alternativeButtons.count-1,max(0,Int(floor(localX/cell))))
+        highlightAlternative(index)
     }
     @objc private func holdAlternative(_ g:UILongPressGestureRecognizer) {
         guard let key=g.view as? UIButton,let id=key.accessibilityIdentifier else{return}
         switch g.state {
-        case .began:
-            closeKeyPopup();closeAlternates()
-            guard let variants=alternates[id] else{return}
-            alternativeValues=(!arabic && (caps || shifted)) ? variants.map{$0.uppercased()}:variants
-            let anchor=key.convert(key.bounds,to:surface)
-            guard !alternativeValues.isEmpty,surface.bounds.width>24 else{return}
-            let width=min(surface.bounds.width-12,CGFloat(alternativeValues.count)*38)
-            let x=max(6,min(anchor.midX-width/2,surface.bounds.width-width-6))
-            let y=max(2,anchor.minY-49)
-            let popup=UIStackView(frame:CGRect(x:x,y:y,width:width,height:45))
-            popup.axis = .horizontal;popup.distribution = .fillEqually;popup.spacing=2
-            popup.backgroundColor=hex(palette.special);popup.layer.cornerRadius=9;popup.clipsToBounds=true
-            for (i,value) in alternativeValues.enumerated(){
-                let b=UIButton(type:.system);b.setTitle(value,for:.normal);b.setTitleColor(ink,for:.normal);b.titleLabel?.font = .systemFont(ofSize:22)
-                b.addAction(UIAction{[weak self] _ in self?.commitAlternative(i)},for:.touchUpInside)
-                popup.addArrangedSubview(b);alternativeButtons.append(b)
-            }
-            surface.addSubview(popup);alternativeView=popup
-            alternativeSelection=nil
-        case .changed:
-            guard let popup=alternativeView,!alternativeButtons.isEmpty else{return}
-            let point=g.location(in:popup)
-            if point.y<=popup.bounds.height+14 && point.y>=(-30) {
-                let i=min(alternativeButtons.count-1,max(0,Int(point.x/max(1,popup.bounds.width)*CGFloat(alternativeButtons.count))))
-                alternativeSelection=i
-                for (index,b) in alternativeButtons.enumerated(){b.backgroundColor=index==i ? hex(palette.accent).withAlphaComponent(0.6):.clear}
-            } else {alternativeSelection=nil;alternativeButtons.forEach{$0.backgroundColor = .clear}}
+        case .began:openAlternates(for:key,id:id,touch:g.location(in:surface),dragging:true)
+        case .changed:if alternativeDragging {updateAlternativeSelection(at:g.location(in:surface))}
         case .ended:
-            if let i=alternativeSelection {commitAlternative(i)}
-            else {closeAlternates()}
-        case .cancelled,.failed:closeAlternates()
+            guard alternativeDragging else{return}
+            updateAlternativeSelection(at:g.location(in:surface))
+            if let i=alternativeSelection {commitAlternative(i)}else{closeAlternates()}
+        case .cancelled,.failed:if alternativeDragging {closeAlternates()}
         default:break
         }
     }
     private func commitAlternative(_ index:Int){
-        guard alternativeValues.indices.contains(index) else{return}
-        let value=alternativeValues[index];closeAlternates();textDocumentProxy.insertText(value)
+        guard keyboardVisible,alternativeValues.indices.contains(index) else{closeAlternates();return}
+        let value=alternativeValues[index];closeAlternates();correctionUndo=nil;lastSpaceTime=0
+        // A haraka attaches to the preceding character; insert the scalar
+        // alone so it combines instead of printing a dotted circle.
+        textDocumentProxy.insertText(value)
         if shifted && !caps {shifted=false;manuallyShifted=false;updateCase()}
+        if haptic {feedback.impactOccurred()}
         scheduleSuggestions()
     }
     private func beginTrackpad(at p:CGPoint) {
@@ -1155,6 +1257,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         insertingText=true
         defer{insertingText=false}
         caseRefresh?.cancel();caseRefresh=nil
+        if id=="marks",alternativeKeyID=="marks" {closeAlternates();return}
         closeAlternates()
         if id != "delete" {correctionUndo=nil}
         defer { if haptic { feedback.impactOccurred() } }
@@ -1168,7 +1271,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             } else {insertBoundary(" ");lastSpaceTime=now}
             manuallyShifted=false;updateAutomaticCase()
         case "return": insertBoundary("\n");manuallyShifted=false;updateAutomaticCase()
-        case "period": textDocumentProxy.insertText(arabic ? "،" : ".")
+        case "period": textDocumentProxy.insertText(".")
         case "globe": requestSystemKeyboard();return
         case "comma": textDocumentProxy.insertText(arabic ? "،":",")
         case "settings": settingsOpen = true; selectedKey = "space";editorKeyLeft=true;editorMode = .height;editorPage = .letters;settingsTab=0; rebuild()
@@ -1177,7 +1280,10 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             if panel == .emoji {panel = .typing;page = emojiPreviousPage}
             else {emojiPreviousPage=page;panel = .emoji;searchArabic=arabic;emojiCategory=0}
             emojiSearching=false;emojiQuery="";rebuild()
-        case "marks": page = page == .marks ? .letters:.marks; panel = .typing; rebuild()
+        case "marks":
+            if panel == .typing,let key=rgbKeys.first(where:{$0.accessibilityIdentifier=="marks"}) {
+                openAlternates(for:key,id:"marks",touch:nil,dragging:false)
+            } else {panel = .typing;page = .letters;rebuild()}
         case "page": page = panel == .emoji || page == .letters ? .numbers : .letters; panel = .typing; rebuild()
         case "shift":
             manuallyShifted = true
