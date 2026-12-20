@@ -4,8 +4,8 @@ final class Probe:XCTestCase {
         continueAfterFailure=false
         let app=XCUIApplication()
         app.launch()
-        let field=app.textViews["probe-editor"]
-        XCTAssertTrue(field.waitForExistence(timeout:15))
+        let field=app.textFields["probe-editor"]
+        XCTAssertTrue(field.waitForExistence(timeout:15),"APP: "+app.debugDescription)
         field.tap()
         let keyboard=app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout:15))
