@@ -856,11 +856,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     // The original letter remains available and is the initial selection.
     // Diacritics are raw combining scalars, not dotted-circle strings.
     private static let arabicDiacritics=["\u{0653}","\u{0670}","ـ","\u{0652}","\u{0650}","\u{064F}","\u{0651}","\u{064B}","\u{064E}","\u{064D}","\u{064C}"]
+    // Audited all 31 main Arabic keys on iOS 27.2; preserve physical
+    // selection order across unified and split layouts. The heh extension
+    // and lam-alif are normal Unicode sequences rather than presentation forms.
     private static let arabicLetters:[String:[String]]=[
-        "ا":["آ","إ","أ","ٱ","ا"], "ى":["ئ","ى"], "ي":["ى","ئ","ي"],
-        "و":["ؤ","و"], "ء":["ئ","ؤ","ء"], "ه":["ة","ه"], "ة":["ه","ة"],
-        "ب":["پ","ب"], "ج":["چ","ج"], "ف":["ڤ","ف"], "ق":["ڨ","ق"],
-        "ز":["ژ","ز"], "ك":["گ","ک","ك"], "ل":["لآ","لإ","لأ","لا","ل"]
+        "ف":["ف","ڤ"], "ه":["هـ","ه"], "ج":["چ","ج"],
+        "ي":["ي","ئ"], "ب":["ب","پ"], "ل":["لا","ل"],
+        "ا":["آ","إ","أ","ا"], "ك":["گ","ك"],
+        "ء":["ء","أ","إ","ئ","ؤ"], "ز":["ز","ژ"], "و":["ؤ","و"],
+        "ى":["ئ","ى"]
     ]
     private func alternateDisplay(_ value:String)->String {
         guard let scalar=value.unicodeScalars.first,value.unicodeScalars.count==1,
@@ -869,7 +873,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func alternateOptions(for id:String)->(values:[String],base:String)? {
         if arabic {
-            if id=="marks" {return (Self.arabicDiacritics,"\u{064E}")}
+            if id=="marks" {return (Self.arabicDiacritics,"\u{064B}")}
             if let values=Self.arabicLetters[id], page == .letters {return (values,id)}
             if id=="comma" || id=="،" {return (["؟","؛","!",":","،"],"،")}
             if id=="period" {return (["…","٫","."],".")}
@@ -1091,7 +1095,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let cell=(width-12)/CGFloat(count)
         // When a letter is close to a display edge, extend towards the free
         // side so the ordinary letter remains under the starting finger.
-        if id != "marks" && count>1 {
+        if id != "marks" && !(arabic && page == .letters && Self.arabicLetters[id] != nil) && count>1 {
             let desired=anchor.midX-6-(CGFloat(index)+0.5)*cell
             let reversedIndex=count-1-index
             let reversedX=anchor.midX-6-(CGFloat(reversedIndex)+0.5)*cell
