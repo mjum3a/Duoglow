@@ -39,6 +39,10 @@ jobs:
             test -s "Keyboard/Swipe-$lang.txt"
           done
           printf '%s\n' 'FrequencyWords 2018 lists by Hermit Dave; derived from OpenSubtitles, CC BY-SA 4.0. Trimmed to 15,000 entries per language.' 'https://github.com/hermitdave/FrequencyWords' 'https://creativecommons.org/licenses/by-sa/4.0/' > Keyboard/Swipe-LICENSE.txt
+      - name: Test typing engine
+        run: |
+          swiftc Keyboard/TypingEngine.swift tests/main.swift -o /tmp/mikey-typing-tests
+          /tmp/mikey-typing-tests
       - name: Generate project
         run: xcodegen generate
       - name: Build iPhone app and keyboard extension

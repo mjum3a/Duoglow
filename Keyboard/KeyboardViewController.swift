@@ -179,6 +179,12 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var lastSpaceTime:TimeInterval = 0
     private var spaceDragX:CGFloat=0
     private var spaceDragY:CGFloat=0
+    private var trackpadRTL=false
+    private var trackpadMoved=false
+    private var typingEngine:MikeyTypingEngine?
+    private var loadingTypingEngine=false
+    private var suggestionSnapshot:(document:UUID,before:String,after:String,token:String,email:Bool)?
+    private var savedEmails:[String] {get{prefs.stringArray(forKey:"savedEmailsV238") ?? []}set{prefs.set(newValue,forKey:"savedEmailsV238")}}
     private var trackpadActive=false
     private var trackpadOverlay:UIView?
     private var shiftDragActive=false
@@ -188,12 +194,18 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var suggestedCorrection:(word:String,replacement:String)?
     private var correctionUndo:(original:String,replacement:String,prefix:String,document:UUID)?
     private var lastInputType:UIKeyboardType?
-    private var autoCorrect:Bool {get{prefs.bool(forKey:"autoCorrectV234")} set{prefs.set(newValue,forKey:"autoCorrectV234")}}
+    private var autoCorrect:Bool {get{prefs.object(forKey:"autoCorrectV234") as? Bool ?? true} set{prefs.set(newValue,forKey:"autoCorrectV234")}}
     private var textReplacement:Bool {get{prefs.object(forKey:"textReplacementV234") as? Bool ?? true} set{prefs.set(newValue,forKey:"textReplacementV234")}}
     private var smartPunctuation:Bool {get{prefs.object(forKey:"smartPunctuationV234") as? Bool ?? true} set{prefs.set(newValue,forKey:"smartPunctuationV234")}}
     private var oneHand:Int {get{min(2,max(0,Int(bounded(splitValue("oneHand",fallback:0),0,2,0))))} set{setSplitValue("oneHand",Double(newValue))}}
     private var inputType:UIKeyboardType {textDocumentProxy.keyboardType ?? .default}
+    private var emailField:Bool {
+        inputType == .emailAddress || textDocumentProxy.textContentType == .emailAddress || textDocumentProxy.textContentType == .username
+    }
     private var plainTextField:Bool {
+        let content=textDocumentProxy.textContentType
+        let protectedTypes:[UITextContentType]=[.password,.newPassword,.oneTimeCode,.name,.givenName,.familyName,.URL,.telephoneNumber]
+        if emailField || protectedTypes.contains(where:{$0 == content}) {return false}
         switch inputType {
         case .asciiCapable,.emailAddress,.URL,.webSearch,.numberPad,.decimalPad,.phonePad,.asciiCapableNumberPad: return false
         default:return true
@@ -408,14 +420,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         keyboardVisible=true
+        preloadSwipeLexicon()
         requestSupplementaryLexicon { [weak self] lexicon in
             DispatchQueue.main.async { [weak self] in
                 guard let self=self else{return}
                 var entries:[String:String]=[:]
-                for e in lexicon.entries where !e.userInput.isEmpty && e.userInput != e.documentText && e.userInput.count<=48 && e.documentText.count<=512 {
+                for e in lexicon.entries where !e.userInput.isEmpty && (e.userInput != e.documentText || MikeyTypingEngine.isEmail(e.documentText)) && e.userInput.count<=254 && e.documentText.count<=512 {
                     entries[e.userInput]=e.documentText
                 }
-                self.shortcuts=entries
+                self.shortcuts=entries;self.lastSuggestionWord=nil;self.scheduleSuggestions()
             }
         }
         if lastInputType != inputType && panel == .typing && !settingsOpen {
@@ -465,7 +478,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         releaseEmojiCachesIfIdle()
         if theme != 10 {customWall=nil}
         if theme != 3 {kanekiCached=nil}
-        checker=nil;lexiconCache.removeAll();closeKeyPopup();clearSwipe()
+        checker=nil;lexiconCache.removeAll();typingEngine=nil;closeKeyPopup();clearSwipe()
     }
     private func persist() {
         if let d = try? JSONEncoder().encode(compact) { prefs.set(d, forKey: "compact") }
@@ -567,7 +580,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         surface.subviews.forEach { $0.removeFromSuperview() }
         releaseEmojiCachesIfIdle()
         if theme != 3 {kanekiCached=nil};if theme != 10 {customWall=nil}
-        rgbKeys.removeAll(); suggestions.removeAll(); letterButtons.removeAll(); shiftButtons.removeAll(); lastSuggestionWord=nil; previewHolder = nil;editorSegments=nil;editorSlider=nil;editorReadout=nil;editorReset=nil
+        rgbKeys.removeAll(); suggestions.removeAll(); letterButtons.removeAll(); shiftButtons.removeAll(); lastSuggestionWord=nil;suggestionSnapshot=nil; previewHolder = nil;editorSegments=nil;editorSlider=nil;editorReadout=nil;editorReset=nil
         surface.backgroundColor = hex(palette.bg);view.backgroundColor=surface.backgroundColor
         updateHeight()
         if settingsOpen {if settingsTab==0 {makeResizeEditor()} else {makeSettings()};return}
@@ -615,7 +628,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         let suggestionStack=UIStackView(); suggestionStack.axis = .horizontal; suggestionStack.distribution = .fillEqually; suggestionStack.spacing=2
         let samples = arabic ? ["مرحبا","كيف","شكراً"] : ["the","you","and"]
         for sample in samples {
-            let b = UIButton(type:.system); b.setTitle(suggestionsEnabled ? sample:"",for:.normal); b.setTitleColor(ink,for:.normal)
+            let b = UIButton(type:.system); b.setTitle(preview && suggestionsEnabled ? sample:"",for:.normal); b.setTitleColor(ink,for:.normal)
             b.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
             b.titleLabel?.font = .systemFont(ofSize:preview ? 12 : 15,weight:.medium)
             b.titleLabel?.adjustsFontSizeToFitWidth=true;b.titleLabel?.numberOfLines=1;b.titleLabel?.lineBreakMode = .byTruncatingTail
@@ -946,7 +959,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool {
         if gestureRecognizer === swipePan {
-            guard swipeEnabled,keyboardVisible,alternativeView==nil,!trackpadActive,!shiftDragActive,!settingsOpen,panel == .typing,page == .letters,!switchingSystemKeyboard,!nativeMenuActive else{return false}
+            guard swipeEnabled,plainTextField,keyboardVisible,alternativeView==nil,!trackpadActive,!shiftDragActive,!settingsOpen,panel == .typing,page == .letters,!switchingSystemKeyboard,!nativeMenuActive else{return false}
             guard let key=touch.view as? DuoKey,swipeKeys.contains(where:{$0===key}) else{return false}
             return true
         }
@@ -1001,10 +1014,16 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         return result
     }
     private func preloadSwipeLexicon() {
+        guard !loadingTypingEngine,typingEngine==nil else{return};loadingTypingEngine=true
         let language=arabic ? "ar":"en"
         DispatchQueue.global(qos:.utility).async{[weak self] in
             let entries=Self.loadSwipeLexicon(language:language,includeFile:true)
-            DispatchQueue.main.async{[weak self] in self?.lexiconCache[language]=entries}
+            let engine=MikeyTypingEngine(words:entries.map{$0.0},arabic:language=="ar")
+            DispatchQueue.main.async{[weak self] in
+                guard let self=self else{return}
+                self.lexiconCache[language]=entries
+                self.typingEngine=engine;self.loadingTypingEngine=false;self.lastSuggestionWord=nil;self.scheduleSuggestions()
+            }
         }
     }
     private static func loadSwipeLexicon(language:String,includeFile:Bool)->[(String,[Character],Int)] {
@@ -1174,12 +1193,14 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     }
     private func beginTrackpad(at p:CGPoint) {
         guard !trackpadActive else{return}
-        trackpadActive=true;spaceDragX=p.x;spaceDragY=p.y;correctionUndo=nil
+        trackpadActive=true;spaceDragX=p.x;spaceDragY=p.y;correctionUndo=nil;trackpadMoved=false
+        let before=textDocumentProxy.documentContextBeforeInput ?? ""
+        trackpadRTL=MikeyTypingEngine.rightToLeft(near:String(before.suffix(24)),fallback:arabic)
         closeKeyPopup();closeAlternates();clearSwipe();cancelInputWork();stopRGB()
         let overlay=UIView(frame:surface.bounds);overlay.autoresizingMask=[.flexibleWidth,.flexibleHeight]
-        overlay.isUserInteractionEnabled=true;overlay.backgroundColor=hex(palette.bg).withAlphaComponent(0.19)
+        overlay.isUserInteractionEnabled=false;overlay.backgroundColor=hex(palette.bg).withAlphaComponent(0.19)
         for key in rgbKeys {key.titleLabel?.alpha=0;key.imageView?.alpha=0}
-        let cue=UILabel();cue.translatesAutoresizingMaskIntoConstraints=false;cue.text=arabic ? "حرّك المؤشر" : "Slide to move cursor"
+        let cue=UILabel();cue.translatesAutoresizingMaskIntoConstraints=false;cue.text=arabic ? "حرّك المؤشر" : "Move cursor"
         cue.textColor=ink;cue.textAlignment = .center;cue.font = .systemFont(ofSize:16,weight:.medium)
         overlay.addSubview(cue)
         NSLayoutConstraint.activate([cue.centerXAnchor.constraint(equalTo:overlay.centerXAnchor),cue.topAnchor.constraint(equalTo:overlay.topAnchor,constant:5)])
@@ -1192,18 +1213,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         trackpadActive=false
         for key in rgbKeys {key.titleLabel?.alpha=1;key.imageView?.alpha=1}
         trackpadOverlay?.layer.removeAllAnimations();trackpadOverlay?.removeFromSuperview();trackpadOverlay=nil
-        if keyboardVisible && !rebuilding {startRGB();scheduleSuggestions()}
-    }
-    private func moveExplicitLine(_ direction:Int) {
-        guard let before=textDocumentProxy.documentContextBeforeInput,let after=textDocumentProxy.documentContextAfterInput else{return}
-        let lhs=before.components(separatedBy:"\n"),rhs=after.components(separatedBy:"\n")
-        let column=lhs.last?.count ?? 0
-        if direction<0,lhs.count>=2 {
-            let previous=lhs[lhs.count-2].count
-            textDocumentProxy.adjustTextPosition(byCharacterOffset:-(column+1+previous-min(column,previous)))
-        } else if direction>0,rhs.count>=2 {
-            textDocumentProxy.adjustTextPosition(byCharacterOffset:rhs[0].count+1+min(column,rhs[1].count))
-        }
+        if keyboardVisible && !rebuilding {lastSuggestionWord=nil;startRGB();scheduleSuggestions()}
     }
     @objc private func spacePan(_ g: UILongPressGestureRecognizer) {
         guard keyboardVisible,!switchingSystemKeyboard,!settingsOpen else{endTrackpad();return}
@@ -1212,12 +1222,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         case .began:beginTrackpad(at:point)
         case .changed:
             guard trackpadActive else{return}
-            let dx=point.x-spaceDragX,dy=point.y-spaceDragY
-            if abs(dy)>24 && abs(dy)>abs(dx)*1.3 {
-                moveExplicitLine(dy>0 ? 1:-1);spaceDragY=point.y;spaceDragX=point.x
-            } else {
-                let n=Int(dx/10)
-                if n != 0 {textDocumentProxy.adjustTextPosition(byCharacterOffset:arabic ? -n:n);spaceDragX += CGFloat(n)*10;spaceDragY=point.y}
+            let dx=point.x-spaceDragX
+            // Preserve the fractional horizontal movement across callbacks.
+            // Vertical drift must not accidentally jump a whole word or line.
+            let n=MikeyTypingEngine.cursorStep(delta:Double(dx))
+            if n != 0 {
+                textDocumentProxy.adjustTextPosition(byCharacterOffset:trackpadRTL ? -n:n)
+                spaceDragX += CGFloat(n)*5.5
+                if abs(dx)>44 {spaceDragX=point.x} // discard extreme stale movement
+                trackpadMoved=true
             }
         case .ended,.cancelled,.failed:endTrackpad()
         default:break
@@ -1310,23 +1323,22 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     // never rewrite URL, email, numeric, or selected text.
     private func commonCorrection(_ word:String)->String? {
         guard !arabic else{return nil}
-        let common=["teh":"the","adn":"and","hte":"the","taht":"that","thier":"their","recieve":"receive","recieved":"received","becuase":"because","wierd":"weird","dont":"don't","cant":"can't","wont":"won't","didnt":"didn't","doesnt":"doesn't","im":"I'm","ive":"I've","youre":"you're"]
-        guard let replacement=common[word.lowercased()] else{return nil}
-        if word==word.uppercased() && word.count>1 {return replacement.uppercased()}
-        if word.first?.isUppercase==true {return replacement.prefix(1).uppercased()+String(replacement.dropFirst())}
-        return replacement
+        return MikeyTypingEngine.correctionForKnownTypo(word)
     }
     private func insertBoundary(_ boundary:String) {
         guard plainTextField, textDocumentProxy.selectedText?.isEmpty != false,
               let before=textDocumentProxy.documentContextBeforeInput,
               let last=before.last,!last.isWhitespace,
-              let token=before.split(whereSeparator:{$0.isWhitespace}).last.map(String.init) else {
+              let token=before.split(whereSeparator:{$0.isWhitespace}).last.map(String.init),
+              textDocumentProxy.documentContextAfterInput?.first?.isLetter != true else {
             textDocumentProxy.insertText(boundary);return
         }
         let replacement:String?
         if textReplacement,let shortcut=shortcuts[token] {replacement=shortcut}
-        else if autoCorrect,textDocumentProxy.autocorrectionType != .no,token.count<=24,token.allSatisfy({$0.isLetter}) {
-            replacement=commonCorrection(token) ?? (suggestedCorrection?.word==token ? suggestedCorrection?.replacement:nil)
+        else if autoCorrect,textDocumentProxy.autocorrectionType != .no,!arabic,token.count<=24,token.allSatisfy({$0.isLetter}) {
+            // Resolve against the current word at the moment Space is tapped,
+            // even when the prediction timer hasn't run yet.
+            replacement=commonCorrection(token) ?? typingEngine?.correction(token)
         } else {replacement=nil}
         guard let result=replacement,result != token else{textDocumentProxy.insertText(boundary);return}
         let prefix=String(before.dropLast(token.count).suffix(24))
@@ -1415,9 +1427,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         guard keyboardVisible,!trackpadActive,!shiftDragActive,(suggestionsEnabled || autoCorrect),!switchingSystemKeyboard,!nativeMenuActive,!settingsOpen,panel == .typing else {
             suggestionTimer?.invalidate();suggestionTimer=nil;return
         }
-        suggestionDue=ProcessInfo.processInfo.systemUptime+0.45
+        suggestionDue=ProcessInfo.processInfo.systemUptime+0.11
         guard suggestionTimer == nil else{return}
-        armSuggestionTimer(after:0.45)
+        armSuggestionTimer(after:0.11)
     }
     private func armSuggestionTimer(after delay:TimeInterval) {
         suggestionTimer=Timer.scheduledTimer(withTimeInterval:max(0.02,delay),repeats:false){[weak self] _ in
@@ -1429,43 +1441,65 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         }
     }
     private func refreshSuggestions() {
-        guard keyboardVisible,!rebuilding,!switchingSystemKeyboard,!nativeMenuActive,panel == .typing,!settingsOpen else{return}
-        let prior=textDocumentProxy.documentContextBeforeInput ?? "";let word=activeWord(prior); guard word != lastSuggestionWord else{return};lastSuggestionWord=word
-        suggestedCorrection=nil
-        var words=arabic ? ["أنا","إن شاء الله","شكراً"] : ["I","the","you"]
-        let supported=UITextChecker.availableLanguages
-        let language = supported.first{ $0.lowercased().hasPrefix(arabic ? "ar" : "en") }
-        if !word.isEmpty, let end=prior.last, end.isLetter {
-            let range=NSRange(location:0,length:(word as NSString).length)
-            var options:[String]=[]
-            if let lang=language, word.count>=2, word.count<=24 {
-                if checker==nil {checker=UITextChecker()}
-                options=Array((checker?.completions(forPartialWordRange:range,in:word,language:lang) ?? []).prefix(12))
-                if !arabic && plainTextField {
-                    let miss=checker?.rangeOfMisspelledWord(in:word,range:range,startingAt:0,wrap:false,language:lang)
-                    let guess:String?
-                    if let miss=miss,miss.location != NSNotFound {
-                        guess=checker?.guesses(forWordRange:miss,in:word,language:lang)?.first
-                    } else {guess=nil}
-                    if let correction=commonCorrection(word) ?? guess,correction != word {
-                        options.insert(correction,at:0)
-                        if commonCorrection(word) != nil || simpleTypo(word,correction) {suggestedCorrection=(word,correction)}
+        guard keyboardVisible,!rebuilding,!trackpadActive,!switchingSystemKeyboard,!nativeMenuActive,panel == .typing,!settingsOpen else{return}
+        let before=textDocumentProxy.documentContextBeforeInput ?? ""
+        let after=textDocumentProxy.documentContextAfterInput ?? ""
+        let document=textDocumentProxy.documentIdentifier
+        let emailToken=MikeyTypingEngine.trailingToken(before,email:true)
+        let emailMode=emailField || emailToken.contains("@")
+        let token=emailMode ? emailToken:MikeyTypingEngine.trailingToken(before)
+        let fingerprint="\(document)|\(emailMode)|\(before.suffix(80))|\(after.prefix(16))"
+        guard fingerprint != lastSuggestionWord else{return}
+        lastSuggestionWord=fingerprint;suggestedCorrection=nil
+        let selection=textDocumentProxy.selectedText?.isEmpty == false
+        let insideToken=after.first.map{$0.isLetter || (emailMode && ($0.isNumber || "@._+-".contains($0)))} ?? false
+        var words:[String]=[]
+        if !selection && !insideToken {
+            if emailMode {
+                let stored=savedEmails+clips.filter{$0.pinned && MikeyTypingEngine.isEmail($0.text)}.map{$0.text}
+                let system=shortcuts.values.filter{MikeyTypingEngine.isEmail($0)}
+                words=(stored+system.sorted()).filter{token.isEmpty || $0.lowercased().hasPrefix(token.lowercased())}
+            } else if plainTextField {
+                if token.isEmpty {
+                    let last=before.split(whereSeparator:{$0.isWhitespace}).last?.lowercased() ?? ""
+                    let next:[String:[String]]=arabic ? ["السلام":["عليكم"],"صباح":["الخير","النور"],"مساء":["الخير","النور"],"إن":["شاء"],"شاء":["الله"],"شلونك":["تمام","الحمدلله"]] : ["i":["am","have","think"],"how":["are","is","much"],"thank":["you"],"good":["morning","night"],"see":["you"],"are":["you","we"],"do":["you","not"],"want":["to"],"you":["can","are","have"]]
+                    words=next[last] ?? (arabic ? ["أنا","ما","يا"]:["I","the","I'm"])
+                } else {
+                    let correction=commonCorrection(token) ?? typingEngine?.correction(token)
+                    if let correction=correction,correction != token,autoCorrect,textDocumentProxy.autocorrectionType != .no {
+                        words=[token,correction];suggestedCorrection=(token,correction)
+                    } else {words=[token]}
+                    if textReplacement,let shortcut=shortcuts[token]{words.insert(shortcut,at:min(1,words.count))}
+                    if let engine=typingEngine {words += engine.completions(token,limit:5)}
+                    else {
+                        let common=arabic ? ["مرحبا","السلام","عليكم","شلونك","شلون","شخبارك","تمام","شكراً","هلا","البحرين","أبي","أبغي","عادي","وايد","خلاص","الحين","الله","مع السلامة"] : ["hello","hey","you","your","their","there","thanks","please","really","because","keyboard"]
+                        words += common.filter{$0.lowercased().hasPrefix(token.lowercased())}
                     }
                 }
             }
-            if arabic {
-                let common=["مرحبا","السلام","عليكم","وعليكم","هلا","شلونك","شلون","شخبارك","الحمدلله","الحمد","تمام","زين","أخبار","شكرا","شكراً","العفو","حياك","الله","إن شاء الله","ما شاء الله","إن شاء","صباح","مساء","الخير","النور","تصبح","بخير","ممكن","أكيد","اي","إي","نعم","لا","مو","ليش","شنو","وين","متى","ابي","أبي","أبغي","ابغي","عادي","وايد","واجد","خلاص","الحين","باجر","أمس","اليوم","توني","عندي","عندك","جديد","جميل","ممتاز","مشكور","مشكورة","يعطيك","العافية","الله يعافيك","مع السلامة","أحبك","أحب","أقدر","أعتقد","آسف","آسفة","لو سمحت","مبروك","تفضل","تفضلي","أنا","أنت","انتي","انت","كيف","ليش","هذي","هذا","هاذي","هاذا","هناك","هني","هنا","إلى","على","مع","عشان","لأن","لكن","يعني","صدق","والله","حلو","حلوة","حبيبي","حبيبتي","بالتوفيق","البحرين","رفاع","الرفاع","المحرق","المنامة"]
-                options += common.filter{$0.hasPrefix(word) && $0 != word}
-            }
-            if textReplacement,let shortcut=shortcuts[word] {options.insert(shortcut,at:0)}
-            var seen=Set<String>(); words=Array(([word]+options).filter{seen.insert($0).inserted}.prefix(3))
         }
-        for (i,b) in suggestions.enumerated(){ b.setTitle(suggestionsEnabled && i<words.count ? words[i] : "",for:.normal) }
+        var seen=Set<String>()
+        words=Array(words.filter{!$0.isEmpty && seen.insert($0.lowercased()).inserted}.prefix(3))
+        suggestionSnapshot=(document,String(before.suffix(80)),String(after.prefix(16)),token,emailMode)
+        for (i,b) in suggestions.enumerated() {
+            let title=suggestionsEnabled && i<words.count ? words[i]:""
+            b.setTitle(title,for:.normal);b.isEnabled = !title.isEmpty
+            b.backgroundColor=(suggestedCorrection?.replacement==title && !title.isEmpty) ? hex(palette.accent).withAlphaComponent(0.20):.clear
+        }
     }
     private func acceptSuggestion(_ text:String) {
+        guard keyboardVisible,!trackpadActive,!insertingText,let snapshot=suggestionSnapshot,
+              snapshot.document==textDocumentProxy.documentIdentifier,
+              snapshot.before==String((textDocumentProxy.documentContextBeforeInput ?? "").suffix(80)),
+              snapshot.after==String((textDocumentProxy.documentContextAfterInput ?? "").prefix(16)),
+              textDocumentProxy.selectedText?.isEmpty != false else{
+            lastSuggestionWord=nil;refreshSuggestions();return
+        }
+        insertingText=true;defer{insertingText=false}
         correctionUndo=nil
-        if textDocumentProxy.selectedText?.isEmpty != false,let end=textDocumentProxy.documentContextBeforeInput?.last, end.isLetter { for _ in activeWord() { textDocumentProxy.deleteBackward() } }
-        textDocumentProxy.insertText(text+" "); scheduleSuggestions()
+        for _ in snapshot.token {textDocumentProxy.deleteBackward()}
+        textDocumentProxy.insertText(text+(snapshot.email ? "":" "))
+        lastSuggestionWord=nil;suggestionSnapshot=nil;scheduleSuggestions()
     }
     private func panelStack(_ title:String) -> UIStackView {
         let root=UIStackView(); root.axis = .vertical; root.spacing=7; root.translatesAutoresizingMaskIntoConstraints=false; surface.addSubview(root)
@@ -1500,14 +1534,35 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         if clips.count>40,let i=clips.lastIndex(where:{!$0.pinned}){ clips.remove(at:i) }
         saveClips(); clipMessage="Saved on this device."; rebuild()
     }
+    private func saveTypedEmail() {
+        let selected=textDocumentProxy.selectedText ?? ""
+        let typed=MikeyTypingEngine.trailingToken(textDocumentProxy.documentContextBeforeInput ?? "",email:true)
+        let value=(selected.isEmpty ? typed:selected).trimmingCharacters(in:.whitespacesAndNewlines)
+        guard MikeyTypingEngine.isEmail(value) else {
+            clipMessage="Type or select a complete email address first, then choose Save typed email.";rebuild();return
+        }
+        var current=savedEmails.filter{$0.lowercased() != value.lowercased()}
+        current.insert(value,at:0);savedEmails=Array(current.prefix(12))
+        clipMessage="Email saved on this device. It appears in email fields.";rebuild()
+    }
     private func makeClipboard() {
         let root=panelStack("Clipboard")
         let actions=UIStackView(); actions.axis = .horizontal; actions.distribution = .fillEqually; actions.spacing=6
         actions.addArrangedSubview(actionButton("Paste latest"){[weak self] in self?.importClipboard(paste:true)})
         actions.addArrangedSubview(actionButton("Save copied text"){[weak self] in self?.importClipboard(paste:false)})
         root.addArrangedSubview(actions)
+        root.addArrangedSubview(actionButton("Save typed email"){[weak self] in self?.saveTypedEmail()})
         let message=UILabel(); message.text=clipMessage.isEmpty ? "Only text you explicitly save is kept locally. Tap a clip to paste." : clipMessage; message.font = .systemFont(ofSize:12); message.textColor=ink; message.numberOfLines=2; root.addArrangedSubview(message)
         let list=scrollColumn(in:root)
+        for email in savedEmails {
+            let row=UIStackView();row.axis = .horizontal;row.spacing=5
+            let b=actionButton(email){[weak self] in self?.textDocumentProxy.insertText(email);self?.panel = .typing;self?.rebuild()}
+            b.titleLabel?.adjustsFontSizeToFitWidth=true;row.addArrangedSubview(b)
+            let del=toolButton("trash",label:"Remove saved email"){[weak self] in
+                guard let self=self else{return};self.savedEmails=self.savedEmails.filter{$0 != email};self.rebuild()
+            }
+            del.widthAnchor.constraint(equalToConstant:38).isActive=true;row.addArrangedSubview(del);list.addArrangedSubview(row)
+        }
         for i in clips.indices.sorted(by:{ clips[$0].pinned && !clips[$1].pinned }) {
             let row=UIStackView(); row.axis = .horizontal; row.spacing=5
             let clip=clips[i]
@@ -1518,7 +1573,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             for tool in [pin,del]{tool.widthAnchor.constraint(equalToConstant:38).isActive=true;row.addArrangedSubview(tool)}
             list.addArrangedSubview(row)
         }
-        if clips.isEmpty { let empty=UILabel();empty.text="No saved clips";empty.textColor=ink;empty.font = .systemFont(ofSize:14);list.addArrangedSubview(empty) }
+        if clips.isEmpty && savedEmails.isEmpty { let empty=UILabel();empty.text="No saved clips";empty.textColor=ink;empty.font = .systemFont(ofSize:14);list.addArrangedSubview(empty) }
         else {let clear=actionButton("Clear unpinned clips"){[weak self] in self?.clips.removeAll(where:{!$0.pinned});self?.saveClips();self?.rebuild()};list.addArrangedSubview(clear)}
     }
     private func emojiByString(_ value:String)->EmojiEntry {
@@ -1994,7 +2049,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             segment("Globe behavior",["Tap only","Native"],nativeMenuEnabled ? 1:0){[weak self] in self?.nativeMenuEnabled=$0==1}
             content.addArrangedSubview(label("Native is the default. If holding the globe crashes on your iOS version, Tap only cycles the system keyboards without opening the menu."))
             segment("Auto-correction (English)",["Off","On"],autoCorrect ? 1:0){[weak self] in self?.autoCorrect=$0==1}
-            content.addArrangedSubview(label("Off by default to avoid unwanted changes. Turn on for conservative corrections; Backspace immediately restores the original word."))
+            content.addArrangedSubview(label("Conservative English corrections happen on Space. Backspace immediately restores the original word. Arabic suggestions never silently change dialect words."))
             segment("System text replacements",["Off","On"],textReplacement ? 1:0){[weak self] in self?.textReplacement=$0==1}
             segment("Smart quotes and dashes",["Off","On"],smartPunctuation ? 1:0){[weak self] in self?.smartPunctuation=$0==1}
             segment("Automatic capital letters",["Off","On"],autoCaps ? 1:0){[weak self] in self?.autoCaps=$0==1}
@@ -2002,7 +2057,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             segment("Haptics",["Off","On"],haptic ? 1:0){[weak self] in self?.haptic=$0==1;self?.persist()}
             segment("Arabic numbers",["123","١٢٣"],arabicDigits ? 1:0){[weak self] in self?.arabicDigits=$0==1}
             segment("Word suggestions",["Off","On"],suggestionsEnabled ? 1:0){[weak self] in self?.suggestionsEnabled=$0==1;self?.persist()}
-            content.addArrangedSubview(label("Tap the globe for the next enabled keyboard, or hold it for the native iOS keyboard list. Hold Space, then slide to move the cursor. Drag from Shift to an English letter to type it in uppercase. Use the app’s text-selection handles to select text. Hold Delete to erase repeatedly. Swipe letters to type words."))
+            content.addArrangedSubview(label("Tap the globe for the next enabled keyboard, or hold it for the native iOS keyboard list. Hold Space, then slide horizontally for precise cursor movement. Use the app’s selection handles for wrapped lines. Drag from Shift to an English letter to type it in uppercase. Use the app’s text-selection handles to select text. Hold Delete to erase repeatedly. Swipe letters to type words."))
         }
     }
 }
