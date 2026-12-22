@@ -91,7 +91,7 @@ private final class DuoEmojiCell: UICollectionViewCell {
 final class KeyboardViewController: UIInputViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate {
     private struct Profile: Codable {
         var height: Double = 265
-        var horizontalInset: Double = 0
+        var horizontalInset: Double = 6
         var gap: Double = 3
         var font: Double = 22
         var space: Double = 6.0
@@ -270,7 +270,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private var rightWidth: Double { get { bounded(splitValue("rightWidth", fallback:94),48,100,94) } set { setSplitValue("rightWidth",newValue) } }
     private var leftSpace: Double { get { bounded(splitValue("leftSpace", fallback:5.0),1,9,5.0) } set { setSplitValue("leftSpace",newValue) } }
     private var rightSpace: Double { get { bounded(splitValue("rightSpace", fallback:5.0),1,9,5.0) } set { setSplitValue("rightSpace",newValue) } }
-    private let themeNames = ["Automatic", "Frost", "Graphite", "Kaneki • Rooftop", "Night Circuit", "Aurora", "Ocean", "Sakura", "Ember", "Gold","My photo"]
+    private let themeNames = ["System adaptive", "Frost", "Graphite", "Kaneki • Rooftop", "Night Circuit", "Aurora", "Ocean", "Sakura", "Ember", "Gold","My photo"]
     private struct Palette {
         let bg: UInt32; let keys: UInt32; let special: UInt32; let text: UInt32; let accent: UInt32
     }
@@ -289,19 +289,23 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         case 8: return Palette(bg:0x231712,keys:0x442920,special:0x7E3825,text:0xFFE4D0,accent:0xFF864B)
         case 9: return Palette(bg:0x171712,keys:0x303023,special:0x615331,text:0xFCF1CB,accent:0xE5BA61)
         case 10: return Palette(bg:0x101115,keys:0x252830,special:0x333744,text:0xFFFFFF,accent:0xB7C9EC)
-        default: return darkMode ? Palette(bg:0x25262B,keys:0x41434A,special:0x33353B,text:0xF5F5F7,accent:0xA6B7D7) : Palette(bg:0xD5D9E1,keys:0xFFFFFF,special:0xBBC2CE,text:0x151822,accent:0x416AA0)
+        default:
+            // Neutral, high-contrast standard colors. No colored tint or artwork.
+            // Host keyboard blur/materials are not exposed to custom extensions.
+            return darkMode ? Palette(bg:0x303034,keys:0x636366,special:0x535357,text:0xFFFFFF,accent:0x94949A) : Palette(bg:0xD8D8DC,keys:0xFAFAFC,special:0xB9B9BF,text:0x111113,accent:0x77777D)
         }
     }
     private var prefs = UserDefaults.standard
     private var compact = Profile()
-    private var wide = Profile(height: 285, mode: 0)
+    private var wide = Profile(height: 285, mode: 1)
     private var landscape = false
-    private var landscapeProfile = Profile(height: 225, mode: 0)
+    private var landscapeProfile = Profile(height: 225, font: 20, mode: 1)
     private var isWide = false
     private var rgb = 0
     private var speed: Double = 0.35
     private var haptic = false
     private var dark = 0 // system, light, dark
+    private var hostPrefersDark=false
     private var arabic = false
     private var shifted = false
     private var caps = false
@@ -337,7 +341,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         v.mode=min(2,max(0,v.mode));v.keyWidths=v.keyWidths.mapValues{bounded($0,0.6,2,1)}
         return v
     }
-    private var darkMode: Bool { dark == 2 || (dark == 0 && traitCollection.userInterfaceStyle == .dark) }
+    private var darkMode: Bool {
+        dark == 2 || (dark == 0 && (hostPrefersDark || traitCollection.userInterfaceStyle == .dark))
+    }
     private var keyFill: UIColor { hex(palette.keys) }
     private var ink: UIColor { hex(palette.text) }
 
@@ -347,7 +353,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         if let data = prefs.data(forKey: "wide"), let value = try? JSONDecoder().decode(Profile.self, from: data) { wide = validated(value) }
         if let data = prefs.data(forKey: "landscape"), let value = try? JSONDecoder().decode(Profile.self, from: data) { landscapeProfile = validated(value) }
         // Repair reduced geometry once, retaining themes, language, clips and letter-size overrides.
-        if !prefs.bool(forKey: "v225GeometryMigration") {
+        if !prefs.bool(forKey: "v225GeometryMigration") && (prefs.data(forKey:"compact") != nil || prefs.data(forKey:"wide") != nil || prefs.data(forKey:"landscape") != nil) {
             compact.horizontalInset=0;wide.horizontalInset=0;landscapeProfile.horizontalInset=0
             compact.height=min(compact.height,265);wide.height=min(wide.height,285)
             compact.gap=min(compact.gap,4);wide.gap=min(wide.gap,4)
@@ -360,13 +366,15 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             prefs.set(true,forKey:"v225GeometryMigration")
             prefs.set(true,forKey:"v2FullWidthMigration")
         }
+        prefs.set(true,forKey:"v225GeometryMigration")
         theme = min(10,max(0,prefs.integer(forKey: "themeV2")))
         suggestionsEnabled = prefs.object(forKey: "suggestionsEnabled") as? Bool ?? true
         if let data = prefs.data(forKey: "savedClipsV2"), let saved = try? JSONDecoder().decode([Clip].self, from: data) { clips = saved }
         rgb = min(2,max(0,prefs.integer(forKey: "rgb")))
         speed = bounded(prefs.object(forKey: "speed") as? Double ?? 0.35,0.1,1,0.35)
         haptic = prefs.bool(forKey: "haptic")
-        dark = prefs.integer(forKey: "dark")
+        dark = max(0,min(2,prefs.integer(forKey: "dark")))
+        hostPrefersDark=textDocumentProxy.keyboardAppearance == .dark
         arabic = registeredArabic
         primaryLanguage=arabic ? "ar":"en-US"
         persist()
@@ -420,6 +428,9 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         keyboardVisible=true
+        let previousDark=darkMode
+        hostPrefersDark=textDocumentProxy.keyboardAppearance == .dark
+        if theme==0 && previousDark != darkMode {needsRebuildOnAppear=true}
         preloadSwipeLexicon()
         requestSupplementaryLexicon { [weak self] lexicon in
             DispatchQueue.main.async { [weak self] in
@@ -825,7 +836,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         btn.titleLabel?.adjustsFontSizeToFitWidth = true; btn.titleLabel?.minimumScaleFactor = 0.5
         btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); btn.setContentHuggingPriority(.defaultLow, for: .horizontal)
         btn.restingColor = (special ? hex(palette.special) : keyFill).withAlphaComponent(artwork == nil ? 1 : CGFloat(keyOpacity))
-        btn.downColor = hex(palette.accent).withAlphaComponent(0.68)
+        btn.downColor = hex(palette.accent).withAlphaComponent(0.78)
         btn.backgroundColor=btn.restingColor
         btn.layer.cornerRadius = 9; btn.layer.borderWidth = theme >= 4 && theme < 10 ? 0.7 : 0
         btn.layer.borderColor = hex(palette.accent).withAlphaComponent(0.5).cgColor
@@ -1779,7 +1790,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         if let d=resized.jpegData(compressionQuality:0.84){prefs.set(d,forKey:"customWallpaperV3");customWall=UIImage(data:d);theme=10;persist();rebuild()}
     }
     private var standardProfile:Profile {
-        landscape ? Profile(height:225,mode:0):(isWide ? Profile(height:285,mode:0):Profile())
+        landscape ? Profile(height:225,font:20,mode:1):(isWide ? Profile(height:285,mode:1):Profile())
     }
     private func resetDimensions() {
         let defaults=standardProfile
@@ -1793,8 +1804,29 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         profile.keyWidths=[:];profile.space=defaults.space;profile.font=defaults.font;profile.gap=defaults.gap
         leftSpace=5;rightSpace=5;settingsTab=0;persist();rebuild()
     }
+    private func restoreStandardAppearance() {
+        theme=0;dark=0;rgb=0;speed=0.35;artOpacity=0.75;keyOpacity=0.58
+        // Keep the user's uploaded wallpaper on disk for selecting it again.
+        stopRGB()
+    }
+    private func resetAppearance() {
+        restoreStandardAppearance();persist();rebuild()
+    }
     private func resetGeometry() {
         profile=standardProfile;widthPercent=100;leftWidth=94;rightWidth=94;leftSpace=5;rightSpace=5;oneHand=0
+        editorMode = .height;selectedKey="space";editorKeyLeft=true;editorPage = .letters;settingsTab=0
+        persist();rebuild()
+    }
+    private func resetAllAppearanceAndSizes() {
+        compact=Profile();wide=Profile(height:285,mode:1)
+        landscapeProfile=Profile(height:225,font:20,mode:1)
+        for key in ["coverWidth","wideWidth","landscapeWidth"] {prefs.set(100.0,forKey:key)}
+        for prefix in ["cover.","wide.","landscape."] {
+            for key in ["leftWidth","rightWidth"] {prefs.set(94.0,forKey:prefix+key)}
+            for key in ["leftSpace","rightSpace"] {prefs.set(5.0,forKey:prefix+key)}
+            prefs.set(0.0,forKey:prefix+"oneHand")
+        }
+        restoreStandardAppearance()
         editorMode = .height;selectedKey="space";editorKeyLeft=true;editorPage = .letters;settingsTab=0
         persist();rebuild()
     }
@@ -1876,7 +1908,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
     private func resetEditorSelection() {
         switch editorMode {
         case .height:profile.height=standardProfile.height;updateHeight()
-        case .width:widthPercent=100;profile.horizontalInset=0
+        case .width:widthPercent=100;profile.horizontalInset=standardProfile.horizontalInset
         case .left:leftWidth=94
         case .right:rightWidth=94
         case .keys:
@@ -1927,7 +1959,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         NSLayoutConstraint.activate([root.topAnchor.constraint(equalTo:surface.topAnchor,constant:2),root.bottomAnchor.constraint(equalTo:surface.bottomAnchor,constant:-2),root.leftAnchor.constraint(equalTo:surface.leftAnchor,constant:2),root.rightAnchor.constraint(equalTo:surface.rightAnchor,constant:-2)])
         let header=UIStackView();header.axis = .horizontal;header.spacing=4;header.distribution = .fillEqually
         header.addArrangedSubview(editorButton("Done"){[weak self] in self?.persist();self?.settingsOpen=false;self?.panel = .typing;self?.page = .letters;self?.rebuild()})
-        header.addArrangedSubview(editorButton("Reset all"){[weak self] in self?.resetGeometry()})
+        header.addArrangedSubview(editorButton("Reset all"){[weak self] in self?.resetAllAppearanceAndSizes()})
         header.addArrangedSubview(editorButton("Options"){[weak self] in self?.settingsTab=1;self?.rebuild()})
         if isWide {header.addArrangedSubview(editorButton(splitActive ? "Full":"Split"){[weak self] in guard let self=self else{return};self.profile.mode=self.splitActive ? 1:2;self.editorMode = .height;self.persist();self.rebuild()})}
         header.heightAnchor.constraint(equalToConstant:27).isActive=true;root.addArrangedSubview(header)
@@ -1967,7 +1999,7 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
         done.widthAnchor.constraint(equalToConstant:44).isActive=true
         let title=UILabel();title.text=landscape ? "Landscape" : (isWide ? "Inner display":"Cover display")
         title.font = .systemFont(ofSize:15,weight:.semibold);title.textColor=ink;title.textAlignment = .center
-        let reset=editorButton("Reset all"){[weak self] in self?.resetGeometry()};reset.widthAnchor.constraint(equalToConstant:72).isActive=true
+        let reset=editorButton("Reset all"){[weak self] in self?.resetAllAppearanceAndSizes()};reset.widthAnchor.constraint(equalToConstant:72).isActive=true
         header.addArrangedSubview(done);header.addArrangedSubview(title);header.addArrangedSubview(reset)
         header.heightAnchor.constraint(equalToConstant:30).isActive=true;outer.addArrangedSubview(header)
         let tabs=UIStackView();tabs.axis = .horizontal;tabs.distribution = .fillEqually;tabs.spacing=3
@@ -2000,6 +2032,8 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
             content.addArrangedSubview(actionButton("Reset keyboard dimensions"){[weak self] in self?.resetDimensions()})
             content.addArrangedSubview(actionButton("Reset all keys"){[weak self] in self?.resetKeys()})
             content.addArrangedSubview(actionButton("Reset keyboard and keys to standard"){[weak self] in self?.resetGeometry()})
+            content.addArrangedSubview(actionButton("Reset all sizes and appearance"){[weak self] in self?.resetAllAppearanceAndSizes()})
+            content.addArrangedSubview(label("Reset all restores the standard full-width layout on every display and the system-adaptive theme, without removing typing settings or saved items."))
             segment("One-handed layout",["Left","Full","Right"],oneHand==1 ? 0:(oneHand==2 ? 2:1)){[weak self] index in self?.oneHand=index==0 ? 1:(index==2 ? 2:0)}
             content.addArrangedSubview(label("One-handed mode applies to full keyboards. Use the arrow to restore full width."))
             slider("Key spacing (pt)",1...10,profile.gap){[weak self] in self?.profile.gap=$0}
@@ -2019,16 +2053,22 @@ final class KeyboardViewController: UIInputViewController, UICollectionViewDataS
                 content.addArrangedSubview(actionButton("Reset split layout"){[weak self] in guard let self=self else{return};self.leftWidth=94;self.rightWidth=94;self.leftSpace=5;self.rightSpace=5;self.rebuild()})
             }
         case 3:
+            content.addArrangedSubview(actionButton("Reset appearance to system"){[weak self] in self?.resetAppearance()})
+            segment("Appearance",["System","Light","Dark"],dark){[weak self] in
+                guard let self=self else{return};self.dark=$0;self.persist();self.rebuild()
+            }
             segment("Key lighting",["Off","Static RGB","RGB wave"],rgb){[weak self] in self?.rgb=$0;self?.persist();self?.rebuild()}
             if rgb==2 {slider("Wave speed (slow to fast)",0.1...1,speed){[weak self] in self?.speed=$0;self?.queuePersist()}}
             content.addArrangedSubview(label("Animated RGB pauses when hidden, in Low Power Mode or with Reduce Motion."))
             content.addArrangedSubview(label("Choose a theme · "+themeNames[min(max(theme,0),themeNames.count-1)]))
-            let swatches:[UInt32]=[0x646979,0xE9EDF5,0x252832,0x22222A,0x244872,0x457C71,0x316F8D,0xA76B8B,0xAD5237,0x9D8441,0x717788]
+            let swatches:[UInt32]=[darkMode ? 0x636366:0xD8D8DC,0xE9EDF5,0x252832,0x22222A,0x244872,0x457C71,0x316F8D,0xA76B8B,0xAD5237,0x9D8441,0x717788]
             for offset in stride(from:0,to:themeNames.count,by:2) {
                 let row=UIStackView();row.axis = .horizontal;row.spacing=5;row.distribution = .fillEqually
                 for i in offset..<min(offset+2,themeNames.count) {
-                    let b=actionButton((i==theme ? "✓ ":"")+themeNames[i]){[weak self] in self?.theme=i;self?.persist();self?.rebuild()}
-                    b.backgroundColor=hex(swatches[i]);b.setTitleColor(i==1 ? .black:.white,for:.normal)
+                    let b=actionButton((i==theme ? "✓ ":"")+themeNames[i]){[weak self] in guard let self=self else{return}
+                        if i==0 {self.restoreStandardAppearance()}else{self.theme=i}
+                        self.persist();self.rebuild()}
+                    b.backgroundColor=hex(swatches[i]);b.setTitleColor(i==1 || (i==0 && !darkMode) ? .black:.white,for:.normal)
                     b.titleLabel?.adjustsFontSizeToFitWidth=true;b.titleLabel?.minimumScaleFactor=0.65
                     b.layer.borderWidth=i==theme ? 2:0;b.layer.borderColor=hex(palette.accent).cgColor
                     b.accessibilityTraits=i==theme ? [.button,.selected]:.button
