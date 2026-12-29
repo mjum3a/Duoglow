@@ -40,3 +40,16 @@ XcodeGen generates the app + keyboard-extension targets from project.yml. The wo
 
 
 Emoji data sources: Unicode Emoji 17.0 (https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt) and CLDR annotations (https://github.com/unicode-org/cldr), supplied under the Unicode License. The build transforms the data into the bundled EmojiCatalog.json. Apple emoji glyphs are rendered by iOS; no Apple emoji image files are copied, and Apple-exclusive Memoji and stickers are not included. Kaneki.jpg is original generated fan art, not a screenshot.
+
+
+## Open-source status
+
+DuoGlow is released under the MIT License. Contributions, bug reports, and testing feedback are welcome—especially from iPhone Duo users. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request.
+
+## Project status
+
+This is an independent, community-oriented project under active development. The keyboard is designed for iPhone Duo and focuses on bilingual English/Arabic typing, fold-aware layouts, adjustable key sizing, emoji access, and offline operation. Physical-device testing and reports from different Duo screen states are particularly valuable.
+
+## Contributing
+
+Useful contributions include reproducible bug reports, device testing, accessibility feedback, documentation improvements, and focused code changes. Please do not include certificates, provisioning profiles, personal data, or generated IPA files in pull requests.
