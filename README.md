@@ -25,10 +25,10 @@ GitHub Actions compiles the source on a hosted macOS runner with Xcode 27.3. Thi
        powershell -NoProfile -ExecutionPolicy Bypass -File .\BUILD-WINDOWS.ps1
 
    This one-process execution setting doesn't modify your system's global PowerShell policy. Read the script if you want to verify what runs.
-5. Approve GitHub CLI login through your browser and confirm the creation of a private repository when prompted. The script uploads the source, follows the build, and downloads the unsigned IPA to the IPA folder. GitHub-hosted macOS minutes are subject to your account's plan/remaining allowance. It may take several minutes. Do not enable paid overage unless you want it.
+5. Approve GitHub CLI login through your browser and select the public DuoGlow repository when prompted. The script uploads the source, follows the build, and downloads the unsigned IPA to the IPA folder. GitHub-hosted macOS minutes are subject to your account's plan/remaining allowance. It may take several minutes. Do not enable paid overage unless you want it.
 
 ### Manual alternative
-Create an empty private GitHub repository, commit and push every project file (including .github/workflows/build.yml), then open Actions → Build unsigned IPA. The push to main triggers the build, or you can click Run workflow. Once successful, download the artifact, unzip it, and find DuoGlow-unsigned.ipa. If build fails, use the actual red build-step log to diagnose it rather than trying to sign a failed artifact.
+Use the public DuoGlow repository, commit and push every project file (including .github/workflows/build.yml), then open Actions → Build unsigned IPA. The push to main triggers the build, or you can click Run workflow. Once successful, download the artifact, unzip it, and find DuoGlow-unsigned.ipa. If build fails, use the actual red build-step log to diagnose it rather than trying to sign a failed artifact.
 
 ### Install
 Transfer the IPA to your iPhone. In Feather select the IPA, sign with your existing certificate and provisioning profile, and install. The keyboard is an embedded app extension: your signer and provisioning setup must retain and sign the PlugIns/DuoGlowKeyboard.appex bundle with a matching, unique child bundle identifier. If Feather strips the extension or the profile cannot provision it, iOS may install only the companion or reject the package. No certificate or password is needed for GitHub Actions.
